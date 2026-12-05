@@ -3,7 +3,6 @@ export type ParticleMode = 'photo' | 'snow' | 'gold' | 'none';
 export type FilterMode = 'utsurun' | 'lightleak' | 'flare' | 'digicam' | 'clear';
 export type BaseStyle = 'wood' | 'brass' | 'clear';
 export type LedColorMode = 'cream' | 'orange' | 'green';
-export type ActiveTab = 'lens' | 'particle' | 'filter' | 'text';
 
 export type Particle = {
   x: number;
@@ -16,11 +15,114 @@ export type Particle = {
   depth: number;
 };
 
-export const TABS: { id: ActiveTab; label: string }[] = [
-  { id: 'lens', label: 'レンズ' },
-  { id: 'particle', label: '粒子' },
-  { id: 'filter', label: '光・質感' },
-  { id: 'text', label: '文字' },
+export type StylePreset = {
+  id: string;
+  label: string;
+  icon: string;
+  lensMode: LensMode;
+  particleMode: ParticleMode;
+  filterMode: FilterMode;
+  baseStyle: BaseStyle;
+  bgStyle: 'photo' | 'dark';
+  bgBlur: number;
+  marbleInvert: boolean;
+  handHold: boolean;
+  ledColor: LedColorMode;
+  lightIntensity: number;
+};
+
+// 1タップで完成形になる6つのプリセットスタイル
+export const STYLE_PRESETS: StylePreset[] = [
+  {
+    id: 'clear_marble',
+    label: 'クリア玉',
+    icon: '🫧',
+    lensMode: 'marble',
+    particleMode: 'none',
+    filterMode: 'clear',
+    baseStyle: 'wood',
+    bgStyle: 'photo',
+    bgBlur: 7,
+    marbleInvert: false,
+    handHold: false,
+    ledColor: 'cream',
+    lightIntensity: 60,
+  },
+  {
+    id: 'heisei_retro',
+    label: '平成レトロ',
+    icon: '🎞️',
+    lensMode: 'marble',
+    particleMode: 'none',
+    filterMode: 'utsurun',
+    baseStyle: 'wood',
+    bgStyle: 'photo',
+    bgBlur: 9,
+    marbleInvert: false,
+    handHold: false,
+    ledColor: 'orange',
+    lightIntensity: 70,
+  },
+  {
+    id: 'sunset_hand',
+    label: '夕暮れ玉',
+    icon: '🌅',
+    lensMode: 'marble',
+    particleMode: 'photo',
+    filterMode: 'flare',
+    baseStyle: 'wood',
+    bgStyle: 'photo',
+    bgBlur: 12,
+    marbleInvert: false,
+    handHold: true,
+    ledColor: 'cream',
+    lightIntensity: 68,
+  },
+  {
+    id: 'memory_dome',
+    label: '思い出ドーム',
+    icon: '🔮',
+    lensMode: 'snowdome',
+    particleMode: 'photo',
+    filterMode: 'lightleak',
+    baseStyle: 'wood',
+    bgStyle: 'photo',
+    bgBlur: 14,
+    marbleInvert: false,
+    handHold: false,
+    ledColor: 'orange',
+    lightIntensity: 55,
+  },
+  {
+    id: 'snow_night',
+    label: 'スノーナイト',
+    icon: '❄️',
+    lensMode: 'snowdome',
+    particleMode: 'snow',
+    filterMode: 'digicam',
+    baseStyle: 'brass',
+    bgStyle: 'dark',
+    bgBlur: 16,
+    marbleInvert: false,
+    handHold: false,
+    ledColor: 'green',
+    lightIntensity: 60,
+  },
+  {
+    id: 'tiny_planet',
+    label: '地球風',
+    icon: '🌍',
+    lensMode: 'planet',
+    particleMode: 'gold',
+    filterMode: 'flare',
+    baseStyle: 'clear',
+    bgStyle: 'dark',
+    bgBlur: 10,
+    marbleInvert: false,
+    handHold: false,
+    ledColor: 'cream',
+    lightIntensity: 55,
+  },
 ];
 
 export const LENS_OPTIONS: { id: LensMode; label: string; icon: string }[] = [

@@ -5,9 +5,8 @@ import {
   type FilterMode,
   type BaseStyle,
   type LedColorMode,
-  type ActiveTab,
   type Particle,
-  TABS,
+  STYLE_PRESETS,
   LENS_OPTIONS,
   PARTICLE_OPTIONS,
   FILTER_OPTIONS,
@@ -30,6 +29,58 @@ import {
   createGrainCanvas,
 } from './utils/glassEngine';
 
+type TweakSubTab = 'main' | 'effect' | 'filter';
+
+const TWEAK_TABS: { id: TweakSubTab; label: string }[] = [
+  { id: 'main', label: 'メイン' },
+  { id: 'effect', label: 'エフェクト' },
+  { id: 'filter', label: 'フィルター' },
+];
+
+const SETTINGS_STORAGE_KEY = 'glass-cam-settings-v1';
+
+type SavedSettings = {
+  activePresetId: string;
+  lensMode: LensMode;
+  particleMode: ParticleMode;
+  filterMode: FilterMode;
+  baseStyle: BaseStyle;
+  marbleInvert: boolean;
+  handHold: boolean;
+  lensOffsetY: number;
+  bgStyle: 'photo' | 'dark';
+  bgBlur: number;
+  lightIntensity: number;
+  ledColor: LedColorMode;
+  showStamp: boolean;
+};
+
+function loadInitialSettings(): SavedSettings {
+  const defaults: SavedSettings = {
+    activePresetId: 'clear_marble',
+    lensMode: 'marble',
+    particleMode: 'none',
+    filterMode: 'clear',
+    baseStyle: 'wood',
+    marbleInvert: false,
+    handHold: false,
+    lensOffsetY: 0.14,
+    bgStyle: 'photo',
+    bgBlur: 7,
+    lightIntensity: 60,
+    ledColor: 'cream',
+    showStamp: true,
+  };
+
+  try {
+    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return defaults;
+    return { ...defaults, ...JSON.parse(raw) };
+  } catch {
+    return defaults;
+  }
+}
+
 function getTodayFormatted(): string {
   const d = new Date();
   const y = d.getFullYear();
@@ -39,29 +90,30 @@ function getTodayFormatted(): string {
 }
 
 export function App() {
-  const [lensMode, setLensMode] = useState<LensMode>('marble');
-  const [particleMode, setParticleMode] = useState<ParticleMode>('none');
-  const [filterMode, setFilterMode] = useState<FilterMode>('clear');
-  const [baseStyle, setBaseStyle] = useState<BaseStyle>('wood');
-  const [marbleInvert, setMarbleInvert] = useState<boolean>(false);
-  const [handHold, setHandHold] = useState<boolean>(false);
+  const initial = useRef<SavedSettings>(loadInitialSettings()).current;
 
-  // レンズ内の写真の上下位置（デフォルトは少し下寄りの 0.14）
-  const [lensOffsetY, setLensOffsetY] = useState<number>(0.14);
+  const [activePresetId, setActivePresetId] = useState<string>(initial.activePresetId);
+  const [lensMode, setLensMode] = useState<LensMode>(initial.lensMode);
+  const [particleMode, setParticleMode] = useState<ParticleMode>(initial.particleMode);
+  const [filterMode, setFilterMode] = useState<FilterMode>(initial.filterMode);
+  const [baseStyle, setBaseStyle] = useState<BaseStyle>(initial.baseStyle);
+  const [marbleInvert, setMarbleInvert] = useState<boolean>(initial.marbleInvert);
+  const [handHold, setHandHold] = useState<boolean>(initial.handHold);
+  const [lensOffsetY, setLensOffsetY] = useState<number>(initial.lensOffsetY);
 
-  const [bgStyle, setBgStyle] = useState<'photo' | 'dark'>('photo');
+  const [bgStyle, setBgStyle] = useState<'photo' | 'dark'>(initial.bgStyle);
   const [hasCustomBg, setHasCustomBg] = useState<boolean>(false);
-  const [bgBlur, setBgBlur] = useState<number>(7);
-  const [lightIntensity, setLightIntensity] = useState<number>(65);
+  const [bgBlur, setBgBlur] = useState<number>(initial.bgBlur);
+  const [lightIntensity, setLightIntensity] = useState<number>(initial.lightIntensity);
 
   const [dateText, setDateText] = useState<string>(() => getTodayFormatted());
   const [eventText, setEventText] = useState<string>('');
-  const [ledColor, setLedColor] = useState<LedColorMode>('cream');
-  const [showStamp, setShowStamp] = useState<boolean>(true);
+  const [ledColor, setLedColor] = useState<LedColorMode>(initial.ledColor);
+  const [showStamp, setShowStamp] = useState<boolean>(initial.showStamp);
 
-  // カメラアプリ風の折りたたみ設定ドロワー状態（初期は閉じてプレビュー最大化）
-  const [activeTab, setActiveTab] = useState<ActiveTab>('lens');
-  const [isDrawerOpen, setIsDrawerOpen] = useState<boolean>(false);
+  // サブパネル状態（'none' | 'text' | 'tweak'）とこだわり調整内の分類タブ
+  const [openDrawer, setOpenDrawer] = useState<'none' | 'text' | 'tweak'>('none');
+  const [tweakTab, setTweakTab] = useState<TweakSubTab>('main');
 
   const [shakeNotice, setShakeNotice] = useState<boolean>(false);
   const [isRecording, setIsRecording] = useState<boolean>(false);
@@ -87,11 +139,48 @@ export function App() {
 
   const extractedColorsRef = useRef<string[]>(['#fff3b0', '#fb923c', '#38bdf8']);
   const particlesRef = useRef<Particle[]>([]);
-  const particleModeRef = useRef<ParticleMode>('none');
+  const particleModeRef = useRef<ParticleMode>(initial.particleMode);
 
   const targetTiltRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const smoothTiltRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const lastShakeTimeRef = useRef<number>(0);
+
+  useEffect(() => {
+    try {
+      const toSave: SavedSettings = {
+        activePresetId,
+        lensMode,
+        particleMode,
+        filterMode,
+        baseStyle,
+        marbleInvert,
+        handHold,
+        lensOffsetY,
+        bgStyle,
+        bgBlur,
+        lightIntensity,
+        ledColor,
+        showStamp,
+      };
+      localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(toSave));
+    } catch {
+      // ignore storage errors
+    }
+  }, [
+    activePresetId,
+    lensMode,
+    particleMode,
+    filterMode,
+    baseStyle,
+    marbleInvert,
+    handHold,
+    lensOffsetY,
+    bgStyle,
+    bgBlur,
+    lightIntensity,
+    ledColor,
+    showStamp,
+  ]);
 
   useEffect(() => {
     particleModeRef.current = particleMode;
@@ -114,15 +203,51 @@ export function App() {
     }
   };
 
-  // タブのタップ処理（同じタブをもう一度押したら折りたたむ）
-  const handleTabPress = (tab: ActiveTab) => {
+  const applyStylePreset = useCallback((presetId: string) => {
+    const preset = STYLE_PRESETS.find((p) => p.id === presetId);
+    if (!preset) return;
+    setActivePresetId(preset.id);
+    setLensMode(preset.lensMode);
+    setParticleMode(preset.particleMode);
+    setFilterMode(preset.filterMode);
+    setBaseStyle(preset.baseStyle);
+    setBgStyle(preset.bgStyle);
+    setBgBlur(preset.bgBlur);
+    setMarbleInvert(preset.marbleInvert);
+    setHandHold(preset.handHold);
+    setLedColor(preset.ledColor);
+    setLightIntensity(preset.lightIntensity);
+  }, []);
+
+  const handleRandomizeStyle = () => {
     triggerHaptic(true);
-    if (isDrawerOpen && activeTab === tab) {
-      setIsDrawerOpen(false);
-    } else {
-      setActiveTab(tab);
-      setIsDrawerOpen(true);
-    }
+    const lenses: LensMode[] = ['marble', 'snowdome', 'inside', 'planet'];
+    const particles: ParticleMode[] = ['photo', 'snow', 'gold', 'none'];
+    const filters: FilterMode[] = ['utsurun', 'lightleak', 'flare', 'digicam', 'clear'];
+    const bases: BaseStyle[] = ['wood', 'brass', 'clear'];
+    const colors: LedColorMode[] = ['cream', 'orange', 'green'];
+
+    const pick = <T,>(arr: T[]): T => arr[Math.floor(Math.random() * arr.length)];
+    const nextLens = pick(lenses);
+    const nextParticle = pick(particles);
+
+    setActivePresetId('random');
+    setLensMode(nextLens);
+    setParticleMode(nextParticle);
+    setFilterMode(pick(filters));
+    setBaseStyle(pick(bases));
+    setLedColor(pick(colors));
+    setBgStyle(Math.random() > 0.35 ? 'photo' : 'dark');
+    setBgBlur(Math.floor(Math.random() * 18) + 4);
+    setMarbleInvert(nextLens === 'marble' && Math.random() > 0.65);
+    setHandHold(nextLens === 'marble' && Math.random() > 0.65);
+    setLightIntensity(Math.floor(Math.random() * 40) + 45);
+    soundEngine.playGlassShake(0.95);
+  };
+
+  const toggleDrawer = (target: 'text' | 'tweak') => {
+    triggerHaptic(true);
+    setOpenDrawer((prev) => (prev === target ? 'none' : target));
   };
 
   const initParticles = useCallback((mode: ParticleMode, boost = false) => {
@@ -168,7 +293,6 @@ export function App() {
     []
   );
 
-  // レンズ内上下位置スライダーが変わったときに球体画像を再生成
   useEffect(() => {
     if (!sourceImageRef.current) return;
     const activeBg =
@@ -190,7 +314,7 @@ export function App() {
 
   useEffect(() => {
     grainRef.current = createGrainCanvas(300);
-    baseCanvasRef.current = createRealisticBaseCanvas('wood');
+    baseCanvasRef.current = createRealisticBaseCanvas(baseStyle);
 
     const sample = createDefaultSampleImage();
     prepareImageCaches(sample);
@@ -450,9 +574,6 @@ export function App() {
       const cy = 295;
       const activeBg = hasCustomBg && customBgImageRef.current ? customBgImageRef.current : src;
 
-      // --------------------------------------
-      // A. モード別描画
-      // --------------------------------------
       if (lensMode === 'snowdome') {
         if (bgStyle === 'photo') {
           drawBlurredPhotoBackdrop(ctx, activeBg, W, H, bgBlur, 0.78, tx, ty);
@@ -501,7 +622,6 @@ export function App() {
         drawParticles(ctx, tx, ty, { cx, cy, r: r - 2 });
         drawParallaxCrystalLayer(ctx, cx, cy, r, tx, ty, true);
       } else if (lensMode === 'marble') {
-        // ビー玉自体の位置も少し下に配置（315 -> 346）
         const mCy = 346;
         const r = 236;
 
@@ -608,9 +728,6 @@ export function App() {
         ctx.fillRect(0, 0, W, H);
       }
 
-      // --------------------------------------
-      // B. 光・質感フィルター
-      // --------------------------------------
       const intensity = lightIntensity / 100;
 
       if (filterMode === 'utsurun') {
@@ -710,9 +827,6 @@ export function App() {
         ctx.restore();
       }
 
-      // --------------------------------------
-      // C. 7セグメントLED数字 ＆ イベント名刻印
-      // --------------------------------------
       if (showStamp) {
         const ledPalette = LED_COLORS[ledColor];
         const hasEvent = eventText.trim().length > 0;
@@ -810,6 +924,8 @@ export function App() {
     }, 5000);
   };
 
+  const isSphereMode = lensMode === 'snowdome' || lensMode === 'marble';
+
   return (
     <div
       style={{
@@ -829,7 +945,7 @@ export function App() {
         gap: '6px',
       }}
     >
-      {/* 1. 極薄カメラヘッダー（ロゴ ＋ センサー・音 ＋ 撮影・選択を1行に集約） */}
+      {/* 1. 極薄ヘッダー（ロゴ ＋ センサー・音 ＋ 撮影・選択） */}
       <header style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px', flexShrink: 0 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
           <span
@@ -845,7 +961,6 @@ export function App() {
             GLASS CAM
           </span>
 
-          {/* センサー＆音アイコンボタン */}
           <TsumButton
             variant={sensorActive ? 'dark' : 'orange'}
             onClick={handleEnableSensors}
@@ -939,7 +1054,7 @@ export function App() {
         />
       </div>
 
-      {/* 3. カメラアプリ風・折りたたみ設定コントロールデッキ */}
+      {/* 3. 操作デッキ */}
       <div
         style={{
           backgroundColor: '#222225',
@@ -950,11 +1065,11 @@ export function App() {
           flexShrink: 0,
           display: 'flex',
           flexDirection: 'column',
-          gap: '6px',
+          gap: '5px',
         }}
       >
-        {/* 折りたたみ展開時のみ表示されるカメラ設定ドロワー */}
-        {isDrawerOpen && (
+        {/* サブドロワー①：文字入力 */}
+        {openDrawer === 'text' && (
           <div
             style={{
               backgroundColor: '#18181b',
@@ -963,17 +1078,14 @@ export function App() {
               border: '1px solid #2e2e33',
               display: 'flex',
               flexDirection: 'column',
-              gap: '6px',
+              gap: '5px',
             }}
           >
-            {/* ドロワー上部のミニヘッダー（現在のモード名＋閉じるボタン） */}
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <span style={{ fontSize: '10px', color: '#FF9F1C', letterSpacing: '0.04em' }}>
-                ⚙ {TABS.find((t) => t.id === activeTab)?.label}設定
-              </span>
+              <span style={{ fontSize: '10px', color: '#FF9F1C' }}>✍️ 日付・イベント名</span>
               <button
                 type="button"
-                onClick={() => setIsDrawerOpen(false)}
+                onClick={() => setOpenDrawer('none')}
                 style={{
                   background: 'none',
                   border: 'none',
@@ -988,81 +1100,146 @@ export function App() {
               </button>
             </div>
 
-            {/* タブ①：レンズ設定 */}
-            {activeTab === 'lens' && (
+            <div style={{ display: 'flex', gap: '5px', alignItems: 'center' }}>
+              <input
+                type="text"
+                value={dateText}
+                onChange={(e) => setDateText(e.target.value)}
+                placeholder="2026.12.05"
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  padding: '5px 8px',
+                  borderRadius: '8px',
+                  border: '1px solid #3f3f46',
+                  backgroundColor: '#121214',
+                  color: LED_COLORS[ledColor].main,
+                  fontSize: '16px',
+                  fontFamily: '"Share Tech Mono", monospace',
+                }}
+              />
+              <TsumButton
+                selected={showStamp}
+                onClick={() => setShowStamp(!showStamp)}
+                style={{ padding: '5px 9px', fontSize: '10px', borderRadius: '8px' }}
+              >
+                {showStamp ? '表示ON' : 'OFF'}
+              </TsumButton>
+            </div>
+
+            <input
+              type="text"
+              value={eventText}
+              onChange={(e) => setEventText(e.target.value)}
+              placeholder="イベント名（空欄で日付のみ）"
+              style={{
+                width: '100%',
+                padding: '5px 8px',
+                borderRadius: '8px',
+                border: '1px solid #3f3f46',
+                backgroundColor: '#121214',
+                color: LED_COLORS[ledColor].main,
+                fontSize: '16px',
+                fontFamily: '"DotGothic16", sans-serif',
+                boxSizing: 'border-box',
+              }}
+            />
+
+            <SlideOptionGroup
+              items={(Object.keys(LED_COLORS) as LedColorMode[]).map((key) => ({
+                id: key,
+                label: LED_COLORS[key].label,
+                colorDot: LED_COLORS[key].main,
+              }))}
+              value={ledColor}
+              onChange={setLedColor}
+              columns={3}
+              compact
+            />
+          </div>
+        )}
+
+        {/* サブドロワー②：こだわり調整（開いているときは完成スタイルを非表示にし、メイン・エフェクト・フィルターで分類） */}
+        {openDrawer === 'tweak' ? (
+          <div
+            style={{
+              backgroundColor: '#18181b',
+              borderRadius: '10px',
+              padding: '7px 8px',
+              border: '1px solid #2e2e33',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '6px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <span style={{ fontSize: '10px', color: '#FF9F1C' }}>🎛️ こだわり調整</span>
+              <button
+                type="button"
+                onClick={() => setOpenDrawer('none')}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: '#8e8e93',
+                  fontSize: '10px',
+                  fontFamily: '"DotGothic16", sans-serif',
+                  cursor: 'pointer',
+                  padding: '0 4px',
+                }}
+              >
+                ▼ 完了して戻る
+              </button>
+            </div>
+
+            {/* 3分類タブ：メイン / エフェクト / フィルター */}
+            <SlideOptionGroup items={TWEAK_TABS} value={tweakTab} onChange={setTweakTab} columns={3} compact />
+
+            {/* 分類①：メイン（レンズ・周り背景・ビー玉反転/指・ドーム台座） */}
+            {tweakTab === 'main' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
-                <SlideOptionGroup items={LENS_OPTIONS} value={lensMode} onChange={setLensMode} columns={4} compact />
+                <SlideOptionGroup
+                  items={LENS_OPTIONS}
+                  value={lensMode}
+                  onChange={(v) => {
+                    setActivePresetId('custom');
+                    setLensMode(v);
+                  }}
+                  columns={4}
+                  compact
+                />
 
-                {(lensMode === 'snowdome' || lensMode === 'marble') && (
-                  <>
-                    {/* 1行目：周り背景切替 ＋ 背景写真 */}
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px' }}>
-                      <span style={{ fontSize: '10px', color: '#aeaeb2' }}>
-                        周り：{bgStyle === 'dark' ? 'ダーク' : hasCustomBg ? '別写真' : '写真ボケ'}
-                      </span>
-                      <div style={{ display: 'flex', gap: '4px', paddingBottom: '2px' }}>
-                        <TsumButton
-                          variant="dark"
-                          selected={bgStyle === 'dark'}
-                          onClick={() => setBgStyle(bgStyle === 'photo' ? 'dark' : 'photo')}
-                          style={{ padding: '3px 6px', fontSize: '10px', borderRadius: '7px' }}
-                        >
-                          {bgStyle === 'photo' ? '🌑 ダークモード' : '☀️ 写真ボケ'}
-                        </TsumButton>
+                {isSphereMode && (
+                  <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+                    <TsumButton
+                      variant="dark"
+                      selected={bgStyle === 'dark'}
+                      onClick={() => {
+                        setActivePresetId('custom');
+                        setBgStyle(bgStyle === 'photo' ? 'dark' : 'photo');
+                      }}
+                      style={{ flex: 1, padding: '4px 5px', fontSize: '10px', borderRadius: '8px' }}
+                    >
+                      {bgStyle === 'photo' ? '🌑 ダークモードへ' : '☀️ 写真ボケへ'}
+                    </TsumButton>
 
-                        {hasCustomBg && (
-                          <TsumButton
-                            variant="dark"
-                            onClick={handleResetBg}
-                            style={{ padding: '3px 6px', fontSize: '10px', borderRadius: '7px' }}
-                          >
-                            戻す
-                          </TsumButton>
-                        )}
+                    <TsumButton
+                      variant="orange"
+                      onClick={() => bgInputRef.current?.click()}
+                      style={{ padding: '4px 8px', fontSize: '10px', borderRadius: '8px' }}
+                    >
+                      🏞️ 背景写真
+                    </TsumButton>
 
-                        <TsumButton
-                          variant="orange"
-                          onClick={() => bgInputRef.current?.click()}
-                          style={{ padding: '3px 6px', fontSize: '10px', borderRadius: '7px' }}
-                        >
-                          🏞️ 背景写真
-                        </TsumButton>
-                      </div>
-                    </div>
-
-                    {/* 2行目：ピント ＆ レンズ内写真の上下位置スライダーをコンパクト並置 */}
-                    <div style={{ display: 'grid', gridTemplateColumns: bgStyle === 'photo' ? '1fr 1fr' : '1fr', gap: '6px' }}>
-                      {bgStyle === 'photo' && (
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                          <span style={{ fontSize: '10px', color: '#aeaeb2', whiteSpace: 'nowrap' }}>
-                            ピント:{bgBlur}
-                          </span>
-                          <input
-                            type="range"
-                            min={0}
-                            max={36}
-                            value={bgBlur}
-                            onChange={(e) => setBgBlur(Number(e.target.value))}
-                            style={{ flex: 1, minWidth: 0, accentColor: '#FF9F1C', cursor: 'pointer', height: '14px' }}
-                          />
-                        </div>
-                      )}
-
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                        <span style={{ fontSize: '10px', color: '#aeaeb2', whiteSpace: 'nowrap' }}>
-                          ↕ 位置
-                        </span>
-                        <input
-                          type="range"
-                          min={-25}
-                          max={35}
-                          value={Math.round(lensOffsetY * 100)}
-                          onChange={(e) => setLensOffsetY(Number(e.target.value) / 100)}
-                          style={{ flex: 1, minWidth: 0, accentColor: '#FF9F1C', cursor: 'pointer', height: '14px' }}
-                        />
-                      </div>
-                    </div>
-                  </>
+                    {hasCustomBg && (
+                      <TsumButton
+                        variant="dark"
+                        onClick={handleResetBg}
+                        style={{ padding: '4px 6px', fontSize: '10px', borderRadius: '8px' }}
+                      >
+                        戻す
+                      </TsumButton>
+                    )}
+                  </div>
                 )}
 
                 {lensMode === 'marble' && (
@@ -1070,34 +1247,70 @@ export function App() {
                     <TsumButton
                       variant="dark"
                       selected={marbleInvert}
-                      onClick={() => setMarbleInvert(!marbleInvert)}
+                      onClick={() => {
+                        setActivePresetId('custom');
+                        setMarbleInvert(!marbleInvert);
+                      }}
                       style={{ padding: '4px 4px', fontSize: '10px', borderRadius: '8px' }}
                     >
                       🔄 上下反転：{marbleInvert ? 'ON' : 'OFF'}
                     </TsumButton>
-
                     <TsumButton
                       variant="dark"
                       selected={handHold}
-                      onClick={() => setHandHold(!handHold)}
+                      onClick={() => {
+                        setActivePresetId('custom');
+                        setHandHold(!handHold);
+                      }}
                       style={{ padding: '4px 4px', fontSize: '10px', borderRadius: '8px' }}
                     >
                       🤏 指でかざす：{handHold ? 'ON' : 'OFF'}
                     </TsumButton>
                   </div>
                 )}
+
+                {lensMode === 'snowdome' && (
+                  <SlideOptionGroup
+                    items={BASE_OPTIONS}
+                    value={baseStyle}
+                    onChange={(v) => {
+                      setActivePresetId('custom');
+                      setBaseStyle(v);
+                    }}
+                    columns={3}
+                    compact
+                  />
+                )}
               </div>
             )}
 
-            {/* タブ②：粒子設定 */}
-            {activeTab === 'particle' && (
-              <SlideOptionGroup items={PARTICLE_OPTIONS} value={particleMode} onChange={setParticleMode} columns={4} compact />
+            {/* 分類②：エフェクト（舞い散る粒子） */}
+            {tweakTab === 'effect' && (
+              <SlideOptionGroup
+                items={PARTICLE_OPTIONS}
+                value={particleMode}
+                onChange={(v) => {
+                  setActivePresetId('custom');
+                  setParticleMode(v);
+                }}
+                columns={4}
+                compact
+              />
             )}
 
-            {/* タブ③：光・質感設定 */}
-            {activeTab === 'filter' && (
+            {/* 分類③：フィルター（光・質感 ＋ 光の加減） */}
+            {tweakTab === 'filter' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
-                <SlideOptionGroup items={FILTER_OPTIONS} value={filterMode} onChange={setFilterMode} columns={5} compact />
+                <SlideOptionGroup
+                  items={FILTER_OPTIONS}
+                  value={filterMode}
+                  onChange={(v) => {
+                    setActivePresetId('custom');
+                    setFilterMode(v);
+                  }}
+                  columns={5}
+                  compact
+                />
 
                 {filterMode !== 'clear' && (
                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -1114,95 +1327,97 @@ export function App() {
                     />
                   </div>
                 )}
-
-                {lensMode === 'snowdome' && (
-                  <SlideOptionGroup items={BASE_OPTIONS} value={baseStyle} onChange={setBaseStyle} columns={3} compact />
-                )}
-              </div>
-            )}
-
-            {/* タブ④：文字設定 */}
-            {activeTab === 'text' && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
-                <div style={{ display: 'flex', gap: '5px', alignItems: 'center' }}>
-                  <input
-                    type="text"
-                    value={dateText}
-                    onChange={(e) => setDateText(e.target.value)}
-                    placeholder="2026.12.05"
-                    style={{
-                      flex: 1,
-                      minWidth: 0,
-                      padding: '5px 8px',
-                      borderRadius: '8px',
-                      border: '1px solid #3f3f46',
-                      backgroundColor: '#121214',
-                      color: LED_COLORS[ledColor].main,
-                      fontSize: '16px',
-                      fontFamily: '"Share Tech Mono", monospace',
-                    }}
-                  />
-                  <TsumButton
-                    selected={showStamp}
-                    onClick={() => setShowStamp(!showStamp)}
-                    style={{ padding: '5px 9px', fontSize: '10px', borderRadius: '8px' }}
-                  >
-                    {showStamp ? '表示ON' : 'OFF'}
-                  </TsumButton>
-                </div>
-
-                <input
-                  type="text"
-                  value={eventText}
-                  onChange={(e) => setEventText(e.target.value)}
-                  placeholder="イベント名（空欄で日付のみ）"
-                  style={{
-                    width: '100%',
-                    padding: '5px 8px',
-                    borderRadius: '8px',
-                    border: '1px solid #3f3f46',
-                    backgroundColor: '#121214',
-                    color: LED_COLORS[ledColor].main,
-                    fontSize: '16px',
-                    fontFamily: '"DotGothic16", sans-serif',
-                    boxSizing: 'border-box',
-                  }}
-                />
-
-                <SlideOptionGroup
-                  items={(Object.keys(LED_COLORS) as LedColorMode[]).map((key) => ({
-                    id: key,
-                    label: LED_COLORS[key].label,
-                    colorDot: LED_COLORS[key].main,
-                  }))}
-                  value={ledColor}
-                  onChange={setLedColor}
-                  columns={3}
-                  compact
-                />
               </div>
             )}
           </div>
+        ) : (
+          /* 通常時：完成スタイル6つを表示（こだわり調整を開いている間は隠す） */
+          <SlideOptionGroup
+            items={STYLE_PRESETS.map((p) => ({ id: p.id, label: p.label, icon: p.icon }))}
+            value={activePresetId}
+            onChange={applyStylePreset}
+            columns={3}
+            compact
+          />
         )}
 
-        {/* 1行目：カメラモード切替タブバー（タップで開閉） */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '5px', paddingBottom: '2px' }}>
-          {TABS.map((tab) => {
-            const isSelected = isDrawerOpen && activeTab === tab.id;
-            return (
-              <TsumButton
-                key={tab.id}
-                selected={isSelected}
-                onClick={() => handleTabPress(tab.id)}
-                style={{ padding: '5px 2px', borderRadius: '10px', fontSize: '11px' }}
-              >
-                {tab.label} {isSelected ? '▼' : '▲'}
-              </TsumButton>
-            );
-          })}
+        {/* 表で見える「ピント（背景ボケ）」＆「↕ 位置（レンズ内写真位置）」調整バー */}
+        {isSphereMode && (
+          <div
+            style={{
+              backgroundColor: '#18181b',
+              borderRadius: '9px',
+              padding: '4px 8px',
+              border: '1px solid #2e2e33',
+              display: 'grid',
+              gridTemplateColumns: '1fr 1fr',
+              gap: '8px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+              <span style={{ fontSize: '10px', color: '#aeaeb2', whiteSpace: 'nowrap' }}>
+                ピント:{bgStyle === 'dark' ? '暗' : bgBlur}
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={36}
+                value={bgBlur}
+                onChange={(e) => {
+                  setBgStyle('photo');
+                  setBgBlur(Number(e.target.value));
+                }}
+                style={{ flex: 1, minWidth: 0, accentColor: '#FF9F1C', cursor: 'pointer', height: '14px' }}
+              />
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+              <span style={{ fontSize: '10px', color: '#aeaeb2', whiteSpace: 'nowrap' }}>
+                ↕ 位置
+              </span>
+              <input
+                type="range"
+                min={-25}
+                max={35}
+                value={Math.round(lensOffsetY * 100)}
+                onChange={(e) => setLensOffsetY(Number(e.target.value) / 100)}
+                style={{ flex: 1, minWidth: 0, accentColor: '#FF9F1C', cursor: 'pointer', height: '14px' }}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* サブ機能バー：おまかせ ＋ 文字 ＋ こだわり調整 */}
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1.15fr', gap: '5px', paddingBottom: '2px' }}>
+          <TsumButton
+            variant="dark"
+            selected={activePresetId === 'random'}
+            onClick={handleRandomizeStyle}
+            style={{ padding: '5px 4px', borderRadius: '10px', fontSize: '11px' }}
+          >
+            🎲 おまかせ
+          </TsumButton>
+
+          <TsumButton
+            variant="dark"
+            selected={openDrawer === 'text'}
+            onClick={() => toggleDrawer('text')}
+            style={{ padding: '5px 4px', borderRadius: '10px', fontSize: '11px' }}
+          >
+            ✍️ 文字 {openDrawer === 'text' ? '▼' : ''}
+          </TsumButton>
+
+          <TsumButton
+            variant="dark"
+            selected={openDrawer === 'tweak'}
+            onClick={() => toggleDrawer('tweak')}
+            style={{ padding: '5px 4px', borderRadius: '10px', fontSize: '11px' }}
+          >
+            🎛️ こだわり調整 {openDrawer === 'tweak' ? '▼' : ''}
+          </TsumButton>
         </div>
 
-        {/* 2行目：シャッター・保存バー */}
+        {/* シャッター・保存バー */}
         <div style={{ display: 'grid', gridTemplateColumns: '1.35fr 1fr', gap: '6px', paddingBottom: '2px' }}>
           <TsumButton
             variant="orange"
