@@ -28,6 +28,7 @@ import {
   extractColorsFromSource,
   drawAmbientGlassBackdrop,
   drawBlurredPhotoBackdrop,
+  drawBlurredSourceInRect,
   renderWorldInsideSphere,
   drawParallaxCrystalLayer,
   renderInsideDomeWorld,
@@ -87,7 +88,7 @@ const TWEAK_TABS: { id: TweakSubTab; label: string }[] = [
   { id: 'filter', label: 'フィルター' },
 ];
 
-const SETTINGS_STORAGE_KEY = 'glass-cam-settings-v5';
+const SETTINGS_STORAGE_KEY = 'glass-cam-settings-v6';
 
 type SavedSettings = {
   activePresetId: string;
@@ -136,7 +137,7 @@ function loadInitialSettings(): SavedSettings {
     plateText: 'TOKYO 2026',
     slideSpeedId: '0.3',
     videoDurationId: '5',
-    transitionStyle: 'shutter',
+    transitionStyle: 'af_bounce',
     introHook: true,
     beatSyncAudio: true,
     showWatermark: true,
@@ -354,7 +355,7 @@ export function App() {
   const isRecordingRef = useRef<boolean>(false);
   const transitionStyleRef = useRef<TransitionStyleId>(initial.transitionStyle);
   const showWatermarkRef = useRef<boolean>(initial.showWatermark);
-  const transitionDurRef = useRef<number>(140);
+  const transitionDurRef = useRef<number>(150);
 
   const customBgImageRef = useRef<HTMLImageElement | HTMLCanvasElement | null>(null);
   const hasCustomBgRef = useRef<boolean>(false);
@@ -394,7 +395,7 @@ export function App() {
   const currentSpeedSec = SLIDE_SPEED_OPTIONS.find((opt) => opt.id === slideSpeedId)?.sec ?? 0.3;
 
   useEffect(() => {
-    transitionDurRef.current = Math.min(320, Math.max(85, currentSpeedSec * 1000 * 0.55));
+    transitionDurRef.current = Math.min(280, Math.max(110, currentSpeedSec * 1000 * 0.72));
   }, [currentSpeedSec]);
 
   useEffect(() => {
@@ -728,16 +729,37 @@ export function App() {
     [initParticles, syncStatesFromSettings]
   );
 
+  // テスト再生（冒頭のピント送りからスタートし、選択したテンポで連続切替を確認）
   useEffect(() => {
     if (!isPreviewPlaying || photoCount <= 1 || isRecording) return;
     const intervalMs = Math.max(130, Math.round(currentSpeedSec * 1000));
     let step = 0;
-    const timer = setInterval(() => {
-      step += 1;
-      switchToPhotoIndex(currentIdxRef.current + 1, true, step);
-    }, intervalMs);
-    return () => clearInterval(timer);
-  }, [isPreviewPlaying, photoCount, isRecording, currentSpeedSec, switchToPhotoIndex]);
+
+    if (introHook) {
+      introStartRef.current = performance.now();
+    }
+
+    const startTimeout = setTimeout(
+      () => {
+        const timer = setInterval(() => {
+          step += 1;
+          switchToPhotoIndex(currentIdxRef.current + 1, true, step);
+        }, intervalMs);
+        previewTimerRef.current = timer;
+      },
+      introHook ? 850 : 0
+    );
+
+    return () => {
+      clearTimeout(startTimeout);
+      if (previewTimerRef.current) {
+        clearInterval(previewTimerRef.current);
+        previewTimerRef.current = null;
+      }
+    };
+  }, [isPreviewPlaying, photoCount, isRecording, currentSpeedSec, introHook, switchToPhotoIndex]);
+
+  const previewTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   useEffect(() => {
     const item = photoItemsRef.current[currentIdxRef.current];
@@ -1069,11 +1091,17 @@ export function App() {
     );
   };
 
+  // ==========================================
+  // メインCanvasアニメーション
+  // ・冒頭0.85秒：映画・一眼レフ風のピント送り（ラックフォーカス）
+  // ・切り替え時：暗転ゼロのAFピント合焦バウンス（1.045x -> 1.00x）
+  // ==========================================
   useEffect(() => {
     let animId: number;
     const W = 600;
     const H = 750;
 
+    // introProgress: 0.0（奥の風景にピント・手前のビー玉は大きくボケ）-> 1.0（奥がボケてビー玉にくっきり合焦）
     const drawConfiguredPhotoFrame = (
       ctx: CanvasRenderingContext2D,
       item: PhotoItem,
@@ -1081,7 +1109,8 @@ export function App() {
       tx: number,
       ty: number,
       includeParticles: boolean,
-      introProgress = 1
+      introProgress = 1,
+      afBounceScale = 1
     ) => {
       if (alpha <= 0) return;
       const s = item.settings;
@@ -1090,18 +1119,28 @@ export function App() {
       ctx.globalAlpha = alpha;
 
       const cx = W / 2;
+      const focusY = s.lensMode === 'marble' ? s.marbleCenterY : 285;
+
+      // AFバウンスの微かなズーム適用（ピント面を中心に1.045 -> 1.000にスッと収束）
+      if (afBounceScale !== 1) {
+        ctx.translate(cx, focusY);
+        ctx.scale(afBounceScale, afBounceScale);
+        ctx.translate(-cx, -focusY);
+      }
+
       const activeBg = hasCustomBg && customBgImageRef.current ? customBgImageRef.current : item.source;
-      const effectiveBlur = s.bgBlur * introProgress;
+
+      // ピント送りのボケ量計算：開始時は背景がくっきり(0px)で手前が大きくボケ(26px)、徐々にピントが入れ替わる
+      const effectiveBgBlur = s.bgBlur * introProgress;
+      const foregroundBokeh = (1 - introProgress) * 26;
 
       if (s.lensMode === 'snowdome') {
-        const baseCy = Math.min(350, s.marbleCenterY);
-        const slideOffset = (1 - introProgress) * 560;
-        const domeCy = baseCy + slideOffset;
+        const domeCy = Math.min(350, s.marbleCenterY);
 
         if (s.bgStyle === 'photo') {
-          drawBlurredPhotoBackdrop(ctx, activeBg, W, H, effectiveBlur, 1 - 0.22 * introProgress, tx, ty);
+          drawBlurredPhotoBackdrop(ctx, activeBg, W, H, effectiveBgBlur, 1 - 0.22 * introProgress, tx, ty);
         } else {
-          drawAmbientGlassBackdrop(ctx, W, H, baseCy, item.colors, tx, ty);
+          drawAmbientGlassBackdrop(ctx, W, H, domeCy, item.colors, tx, ty);
         }
 
         const r = 224;
@@ -1115,9 +1154,14 @@ export function App() {
         ctx.restore();
 
         const baseCanvas = createRealisticBaseCanvas(s.baseStyle, item.colors[0]);
-        ctx.drawImage(baseCanvas, cx - 200, baseY - 12);
+        drawBlurredSourceInRect(ctx, baseCanvas, cx - 200, baseY - 12, 400, 138, foregroundBokeh * 0.8);
 
-        drawEngravedPlate(ctx, cx, baseY + 34, s.plateText);
+        if (introProgress > 0.35) {
+          ctx.save();
+          ctx.globalAlpha *= Math.min(1, (introProgress - 0.35) / 0.65);
+          drawEngravedPlate(ctx, cx, baseY + 34, s.plateText);
+          ctx.restore();
+        }
 
         ctx.save();
         ctx.beginPath();
@@ -1125,55 +1169,71 @@ export function App() {
         ctx.clip();
         const pScale = 1.07;
         const dw = r * 2 * pScale;
-        ctx.drawImage(item.sphereNormal, cx - dw / 2 - tx * 14, domeCy - dw / 2 - ty * 14, dw, dw);
+        drawBlurredSourceInRect(
+          ctx,
+          item.sphereNormal,
+          cx - dw / 2 - tx * 14,
+          domeCy - dw / 2 - ty * 14,
+          dw,
+          dw,
+          foregroundBokeh
+        );
         ctx.restore();
 
         if (includeParticles && s.particleMode !== 'none') {
           drawParticlesClipped(ctx, tx, ty, s.particleMode, { cx, cy: domeCy, r: r - 2 });
         }
-        drawParallaxCrystalLayer(ctx, cx, domeCy, r, tx, ty, true);
+        drawParallaxCrystalLayer(ctx, cx, domeCy, r, tx, ty, true, introProgress);
       } else if (s.lensMode === 'marble') {
-        const slideOffset = (1 - introProgress) * 520;
-        const mCy = s.marbleCenterY + slideOffset;
+        const mCy = s.marbleCenterY;
         const r = 236;
 
+        // 1. 背景（ピント送り開始時は風景にくっきりピントが合っている）
         if (s.bgStyle === 'photo') {
-          drawBlurredPhotoBackdrop(ctx, activeBg, W, H, effectiveBlur, 1 - 0.04 * introProgress, tx, ty);
+          drawBlurredPhotoBackdrop(ctx, activeBg, W, H, effectiveBgBlur, 1 - 0.04 * introProgress, tx, ty);
         } else {
-          drawAmbientGlassBackdrop(ctx, W, H, s.marbleCenterY, item.colors, tx, ty);
+          drawAmbientGlassBackdrop(ctx, W, H, mCy, item.colors, tx, ty);
         }
 
-        if (introProgress > 0.02) {
-          ctx.save();
-          ctx.globalCompositeOperation = 'screen';
-          const halo = ctx.createRadialGradient(cx, mCy, r * 0.88, cx, mCy, r * 1.18);
-          halo.addColorStop(0, `rgba(255, 250, 235, ${0.22 * introProgress})`);
-          halo.addColorStop(0.55, `rgba(255, 240, 210, ${0.08 * introProgress})`);
-          halo.addColorStop(1, 'rgba(0, 0, 0, 0)');
-          ctx.fillStyle = halo;
-          ctx.beginPath();
-          ctx.arc(cx, mCy, r * 1.18, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.restore();
+        // 2. ボケた玉ボケ光を纏ったハレーション
+        ctx.save();
+        ctx.globalCompositeOperation = 'screen';
+        const halo = ctx.createRadialGradient(cx, mCy, r * 0.82, cx, mCy, r * (1.18 + (1 - introProgress) * 0.14));
+        halo.addColorStop(0, `rgba(255, 250, 235, ${0.22 + (1 - introProgress) * 0.16})`);
+        halo.addColorStop(0.55, 'rgba(255, 240, 210, 0.09)');
+        halo.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = halo;
+        ctx.beginPath();
+        ctx.arc(cx, mCy, r * 1.32, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
 
-          const sphere = s.marbleInvert ? item.sphereInvert : item.sphereNormal;
-          ctx.save();
-          ctx.beginPath();
-          ctx.arc(cx, mCy, r, 0, Math.PI * 2);
-          ctx.clip();
-          const pScale = 1.07;
-          const dw = r * 2 * pScale;
-          ctx.drawImage(sphere, cx - dw / 2 - tx * 15, mCy - dw / 2 - ty * 15, dw, dw);
-          ctx.restore();
+        // 3. 手前のビー玉（ピント送り開始時は大きな丸ボケ玉からスーッとピントが合う）
+        const sphere = s.marbleInvert ? item.sphereInvert : item.sphereNormal;
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(cx, mCy, r, 0, Math.PI * 2);
+        ctx.clip();
+        const pScale = 1.07 + (1 - introProgress) * 0.06;
+        const dw = r * 2 * pScale;
+        drawBlurredSourceInRect(
+          ctx,
+          sphere,
+          cx - dw / 2 - tx * 15,
+          mCy - dw / 2 - ty * 15,
+          dw,
+          dw,
+          foregroundBokeh
+        );
+        ctx.restore();
 
-          if (includeParticles && s.particleMode !== 'none') {
-            drawParticlesClipped(ctx, tx, ty, s.particleMode, { cx, cy: mCy, r: r - 2 });
-          }
-          drawParallaxCrystalLayer(ctx, cx, mCy, r, tx, ty, false);
+        if (includeParticles && s.particleMode !== 'none') {
+          drawParticlesClipped(ctx, tx, ty, s.particleMode, { cx, cy: mCy, r: r - 2 });
+        }
+        drawParallaxCrystalLayer(ctx, cx, mCy, r, tx, ty, false, introProgress);
 
-          if (s.handHold) {
-            drawPinchingFingers(ctx, cx, mCy, r);
-          }
+        if (s.handHold) {
+          drawPinchingFingers(ctx, cx, mCy, r);
         }
 
         const bottomFade = ctx.createLinearGradient(0, H - 150, 0, H);
@@ -1185,7 +1245,15 @@ export function App() {
         const pScale = 1.08;
         const dw = W * pScale;
         const dh = H * pScale;
-        ctx.drawImage(item.insideDome, (W - dw) / 2 - tx * 18, (H - dh) / 2 - ty * 18, dw, dh);
+        drawBlurredSourceInRect(
+          ctx,
+          item.insideDome,
+          (W - dw) / 2 - tx * 18,
+          (H - dh) / 2 - ty * 18,
+          dw,
+          dh,
+          foregroundBokeh * 0.65
+        );
 
         if (includeParticles && s.particleMode !== 'none') {
           drawParticlesClipped(ctx, tx, ty, s.particleMode);
@@ -1193,12 +1261,11 @@ export function App() {
         drawPlanetariumDomeOverlay(ctx, W, H, tx, ty);
       } else if (s.lensMode === 'planet') {
         const pCy = 330;
-        const zoomAnim = s.planetZoom * (0.65 + 0.35 * introProgress);
         ctx.save();
         ctx.translate(cx, pCy);
-        ctx.rotate(tx * 0.18 + ((s.planetAngle + (1 - introProgress) * 90) * Math.PI) / 180);
-        ctx.scale(zoomAnim, zoomAnim);
-        ctx.drawImage(item.planet, -W / 2, -W / 2, W, W);
+        ctx.rotate(tx * 0.18 + (s.planetAngle * Math.PI) / 180);
+        ctx.scale(s.planetZoom, s.planetZoom);
+        drawBlurredSourceInRect(ctx, item.planet, -W / 2, -W / 2, W, W, foregroundBokeh * 0.7);
         ctx.restore();
 
         const topFill = ctx.createLinearGradient(0, 0, 0, 90);
@@ -1225,7 +1292,6 @@ export function App() {
       }
 
       const intensity = s.lightIntensity / 100;
-      const focusY = s.lensMode === 'marble' ? s.marbleCenterY : 285;
 
       if (s.filterMode === 'utsurun') {
         ctx.save();
@@ -1424,10 +1490,11 @@ export function App() {
       const tx = smoothTiltRef.current.x;
       const ty = smoothTiltRef.current.y;
 
+      // 冒頭0.85秒のラックフォーカス（ピント送り）進行度
       let introProgress = 1;
       if (introStartRef.current !== null) {
-        const rawT = Math.min(1, (performance.now() - introStartRef.current) / 900);
-        introProgress = 1 - Math.pow(1 - rawT, 3);
+        const rawT = Math.min(1, (performance.now() - introStartRef.current) / 850);
+        introProgress = 1 - Math.pow(1 - rawT, 2.6);
         if (rawT >= 1) {
           introStartRef.current = null;
         }
@@ -1441,18 +1508,10 @@ export function App() {
         const elapsed = performance.now() - transitionStartRef.current;
         transProgress = Math.min(1, elapsed / transDur);
 
-        if (transStyle === 'shutter') {
-          const showNew = transProgress >= 0.45;
-          drawConfiguredPhotoFrame(
-            ctx,
-            showNew ? currentItem : items[prevIdxRef.current],
-            1,
-            tx,
-            ty,
-            showNew,
-            introProgress
-          );
-          drawTransitionOverlay(ctx, W, H, transProgress, 'shutter');
+        if (transStyle === 'af_bounce') {
+          // 暗転ゼロ：切り替わった瞬間に1.045倍にキュッと寄ってピントが合うAF合焦バウンス
+          const afScale = 1 + 0.045 * Math.pow(1 - transProgress, 2.4);
+          drawConfiguredPhotoFrame(ctx, currentItem, 1, tx, ty, true, introProgress, afScale);
         } else if (transStyle === 'flip') {
           const scaleX = Math.abs(Math.cos(transProgress * Math.PI));
           const showNew = transProgress >= 0.5;
@@ -1467,21 +1526,22 @@ export function App() {
             tx,
             ty,
             showNew,
-            introProgress
+            introProgress,
+            1
           );
           ctx.restore();
           drawTransitionOverlay(ctx, W, H, transProgress, 'flip');
         } else {
-          drawConfiguredPhotoFrame(ctx, items[prevIdxRef.current], 1, tx, ty, false, introProgress);
-          drawConfiguredPhotoFrame(ctx, currentItem, transProgress, tx, ty, true, introProgress);
-          drawTransitionOverlay(ctx, W, H, transProgress, 'flash');
+          // 滑らか切替（フラッシュなし・目に優しいクロスフェード）
+          drawConfiguredPhotoFrame(ctx, items[prevIdxRef.current], 1, tx, ty, false, introProgress, 1);
+          drawConfiguredPhotoFrame(ctx, currentItem, transProgress, tx, ty, true, introProgress, 1);
         }
 
         if (transProgress >= 1) {
           prevIdxRef.current = null;
         }
       } else {
-        drawConfiguredPhotoFrame(ctx, currentItem, 1, tx, ty, true, introProgress);
+        drawConfiguredPhotoFrame(ctx, currentItem, 1, tx, ty, true, introProgress, 1);
       }
 
       animId = requestAnimationFrame(render);
@@ -1559,6 +1619,7 @@ export function App() {
       syncStatesFromSettings(photoItemsRef.current[0].settings);
     }
 
+    // 冒頭0.85秒のピント送り（ラックフォーカス）を起動
     if (introHook) {
       introStartRef.current = performance.now();
     } else {
@@ -1958,7 +2019,7 @@ export function App() {
           </div>
         )}
 
-        {/* サブドロワー②：動画＆バズ演出設定 */}
+        {/* サブドロワー②：動画＆演出設定（ピント送り冒頭 ＆ AFバウンス切替） */}
         {openDrawer === 'video' && (
           <div
             style={{
@@ -1973,7 +2034,7 @@ export function App() {
           >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <span style={{ fontSize: '10px', color: '#FF9F1C' }}>
-                ⚡ 動画・シャッター演出（最大{MAX_PHOTOS}枚）
+                ⚡ 動画・AFピント演出（最大{MAX_PHOTOS}枚）
               </span>
               <button
                 type="button"
@@ -2025,10 +2086,16 @@ export function App() {
               <TsumButton
                 variant="dark"
                 selected={introHook}
-                onClick={() => setIntroHook(!introHook)}
+                onClick={() => {
+                  const next = !introHook;
+                  setIntroHook(next);
+                  if (next) {
+                    introStartRef.current = performance.now();
+                  }
+                }}
                 style={{ padding: '4px 4px', fontSize: '10px', borderRadius: '8px' }}
               >
-                🔮 冒頭ビー玉登場:{introHook ? 'ON' : 'OFF'}
+                🎥 冒頭ピント送り:{introHook ? 'ON' : 'OFF'}
               </TsumButton>
 
               <TsumButton

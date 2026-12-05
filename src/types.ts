@@ -51,11 +51,11 @@ export const VIDEO_DURATION_OPTIONS: { id: VideoDurationId; label: string }[] = 
   { id: 'auto', label: '1周分' },
 ];
 
-export type TransitionStyleId = 'shutter' | 'flash' | 'flip';
+export type TransitionStyleId = 'af_bounce' | 'smooth' | 'flip';
 
 export const TRANSITION_OPTIONS: { id: TransitionStyleId; label: string }[] = [
-  { id: 'shutter', label: '📸 シャッター幕' },
-  { id: 'flash', label: '⚡ フラッシュ' },
+  { id: 'af_bounce', label: '🎯 AFバウンス' },
+  { id: 'smooth', label: '✨ 滑らか切替' },
   { id: 'flip', label: '🔄 2枚変化' },
 ];
 
@@ -90,7 +90,7 @@ export const STYLE_PRESETS: StylePreset[] = [
     handHold: false,
     ledColor: 'orange',
     lightIntensity: 70,
-    showDigicamHud: true, // 平成デジカメAF枠付き
+    showDigicamHud: true,
   },
   {
     id: 'sunset_hand',

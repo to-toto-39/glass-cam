@@ -402,6 +402,77 @@ export function drawBlurredPhotoBackdrop(
   ctx.restore();
 }
 
+// ピント送り（ラックフォーカス）用：手前のビー玉・ドーム自体を滑らかにボカして描画する
+const foreBlurBuffers: HTMLCanvasElement[] = [];
+function getForeBlurBuffer(index: number, w: number, h: number): HTMLCanvasElement {
+  if (!foreBlurBuffers[index]) {
+    foreBlurBuffers[index] = document.createElement('canvas');
+  }
+  const c = foreBlurBuffers[index];
+  if (c.width !== w || c.height !== h) {
+    c.width = w;
+    c.height = h;
+  }
+  return c;
+}
+
+export function drawBlurredSourceInRect(
+  ctx: CanvasRenderingContext2D,
+  source: HTMLImageElement | HTMLCanvasElement,
+  dx: number,
+  dy: number,
+  dw: number,
+  dh: number,
+  blurAmount: number
+) {
+  if (blurAmount <= 0.5) {
+    ctx.drawImage(source, dx, dy, dw, dh);
+    return;
+  }
+
+  const factor = Math.max(1, 1 + blurAmount * 0.78);
+  const targetW = Math.max(12, Math.round(dw / factor));
+  const targetH = Math.max(12, Math.round(dh / factor));
+
+  let currentSource: HTMLImageElement | HTMLCanvasElement = source;
+  let curW = Math.max(targetW, Math.round(dw * 0.5));
+  let curH = Math.max(targetH, Math.round(dh * 0.5));
+  let bufIdx = 0;
+
+  const firstBuf = getForeBlurBuffer(bufIdx++, curW, curH);
+  const fCtx0 = firstBuf.getContext('2d')!;
+  fCtx0.imageSmoothingEnabled = true;
+  fCtx0.imageSmoothingQuality = 'high';
+  fCtx0.clearRect(0, 0, curW, curH);
+  fCtx0.drawImage(source, 0, 0, curW, curH);
+  currentSource = firstBuf;
+
+  while (curW * 0.5 > targetW && bufIdx < 5) {
+    curW = Math.max(targetW, Math.round(curW * 0.5));
+    curH = Math.max(targetH, Math.round(curH * 0.5));
+    const stepBuf = getForeBlurBuffer(bufIdx++, curW, curH);
+    const sCtx = stepBuf.getContext('2d')!;
+    sCtx.imageSmoothingEnabled = true;
+    sCtx.imageSmoothingQuality = 'high';
+    sCtx.clearRect(0, 0, curW, curH);
+    sCtx.drawImage(currentSource, 0, 0, curW, curH);
+    currentSource = stepBuf;
+  }
+
+  const finalBuf = getForeBlurBuffer(bufIdx, targetW, targetH);
+  const finalCtx = finalBuf.getContext('2d')!;
+  finalCtx.imageSmoothingEnabled = true;
+  finalCtx.imageSmoothingQuality = 'high';
+  finalCtx.clearRect(0, 0, targetW, targetH);
+  finalCtx.drawImage(currentSource, 0, 0, targetW, targetH);
+
+  ctx.save();
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(finalBuf, dx, dy, dw, dh);
+  ctx.restore();
+}
+
 // ==========================================
 // 3. 実写光学ガラス球レンダリング（上下左右中身位置対応）
 // ==========================================
@@ -511,7 +582,8 @@ export function drawParallaxCrystalLayer(
   r: number,
   tiltX: number,
   tiltY: number,
-  isSnowdome: boolean
+  isSnowdome: boolean,
+  focusSharpness = 1
 ) {
   ctx.save();
   ctx.beginPath();
@@ -547,6 +619,7 @@ export function drawParallaxCrystalLayer(
 
   ctx.save();
   ctx.globalCompositeOperation = 'screen';
+  ctx.globalAlpha = 0.4 + 0.6 * focusSharpness;
 
   const skyReflect = ctx.createRadialGradient(
     cx - r * 0.38 + specOx,
@@ -1021,13 +1094,9 @@ export function createGrainCanvas(size: number): HTMLCanvasElement {
 }
 
 // ==========================================
-// 6. バズ演出：シャッター幕切り替え・平成デジカメHUD・ロゴ透かし
+// 6. 目に優しいトランジション・平成デジカメHUD・ロゴ透かし
 // ==========================================
 
-/**
- * 写真が切り替わる瞬間に一眼レフのシャッター幕が閉じて開くトランジション演出
- * progress: 0.0 -> 1.0
- */
 export function drawTransitionOverlay(
   ctx: CanvasRenderingContext2D,
   w: number,
@@ -1039,44 +1108,13 @@ export function drawTransitionOverlay(
 
   ctx.save();
 
-  if (style === 'shutter') {
-    // 0.0 -> 0.45 で幕が完全に閉じ、0.45 -> 1.0 で素早く開く
-    const closeAmount = progress < 0.45 ? progress / 0.45 : Math.max(0, 1 - (progress - 0.45) / 0.55);
-    const eased = 1 - Math.pow(1 - closeAmount, 2.2);
-    const bladeHeight = (h / 2) * eased;
-
-    // 上下のメカニカルシャッター幕
-    ctx.fillStyle = '#070709';
-    ctx.fillRect(0, 0, w, bladeHeight + 2);
-    ctx.fillRect(0, h - bladeHeight - 2, w, bladeHeight + 2);
-
-    // 幕の金属エッジ光沢
-    if (eased > 0.05 && eased < 0.98) {
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
-      ctx.fillRect(0, bladeHeight, w, 2);
-      ctx.fillRect(0, h - bladeHeight - 2, w, 2);
-    }
-
-    // 開いた直後のわずかな露光フラッシュ
-    if (progress > 0.45 && progress < 0.85) {
-      const flashAlpha = (1 - (progress - 0.45) / 0.4) * 0.35;
-      ctx.globalCompositeOperation = 'screen';
-      ctx.fillStyle = `rgba(255, 250, 235, ${flashAlpha})`;
-      ctx.fillRect(0, 0, w, h);
-    }
-  } else if (style === 'flash') {
-    // ストロボ発光フラッシュ切り替え
-    const flashAlpha = progress < 0.3 ? progress / 0.3 : Math.max(0, 1 - (progress - 0.3) / 0.7);
-    ctx.globalCompositeOperation = 'screen';
-    ctx.fillStyle = `rgba(255, 252, 240, ${flashAlpha * 0.92})`;
-    ctx.fillRect(0, 0, w, h);
-  } else if (style === 'flip') {
-    // 2枚変化（レンズの光の渦＋プリズム閃光）
+  if (style === 'flip') {
+    // 2枚変化時の柔らかいガラス光彩（暗転・白飛びなし）
     const pulse = Math.sin(progress * Math.PI);
     ctx.globalCompositeOperation = 'screen';
-    const prism = ctx.createRadialGradient(w / 2, h * 0.46, 10, w / 2, h * 0.46, w * 0.65);
-    prism.addColorStop(0, `rgba(255, 255, 255, ${pulse * 0.75})`);
-    prism.addColorStop(0.5, `rgba(140, 220, 255, ${pulse * 0.35})`);
+    const prism = ctx.createRadialGradient(w / 2, h * 0.46, 10, w / 2, h * 0.46, w * 0.6);
+    prism.addColorStop(0, `rgba(255, 255, 255, ${pulse * 0.42})`);
+    prism.addColorStop(0.55, `rgba(160, 225, 255, ${pulse * 0.2})`);
     prism.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = prism;
     ctx.fillRect(0, 0, w, h);
@@ -1085,9 +1123,6 @@ export function drawTransitionOverlay(
   ctx.restore();
 }
 
-/**
- * 平成トイデジカメ風 AFフォーカス枠 [   ] ＆ ● REC ＆ バッテリー表示
- */
 export function drawDigicamHud(
   ctx: CanvasRenderingContext2D,
   w: number,
@@ -1100,7 +1135,6 @@ export function drawDigicamHud(
   const hudGreen = 'rgba(110, 255, 160, 0.85)';
   const hudShadow = 'rgba(0, 255, 120, 0.5)';
 
-  // 1. 中央AFピントブラケット [   ]
   const bw = 112;
   const bh = 84;
   const corner = 18;
@@ -1115,25 +1149,23 @@ export function drawDigicamHud(
   ctx.lineWidth = 2.2;
 
   ctx.beginPath();
-  // 左上
   ctx.moveTo(left, top + corner);
   ctx.lineTo(left, top);
   ctx.lineTo(left + corner, top);
-  // 右上
+
   ctx.moveTo(right - corner, top);
   ctx.lineTo(right, top);
   ctx.lineTo(right, top + corner);
-  // 右下
+
   ctx.moveTo(right, bot - corner);
   ctx.lineTo(right, bot);
   ctx.lineTo(right - corner, bot);
-  // 左下
+
   ctx.moveTo(left + corner, bot);
   ctx.lineTo(left, bot);
   ctx.lineTo(left, bot - corner);
   ctx.stroke();
 
-  // 中央の十字レティクル
   ctx.lineWidth = 1.4;
   ctx.beginPath();
   ctx.moveTo(focusX - 8, focusY);
@@ -1142,7 +1174,6 @@ export function drawDigicamHud(
   ctx.lineTo(focusX, focusY + 8);
   ctx.stroke();
 
-  // 2. 左上の ● REC / AF 表示
   const blink = Math.floor(Date.now() / 450) % 2 === 0;
   ctx.fillStyle = isRecording ? 'rgba(255, 65, 65, 0.92)' : hudGreen;
   ctx.shadowColor = isRecording ? 'rgba(255, 50, 50, 0.7)' : hudShadow;
@@ -1159,7 +1190,6 @@ export function drawDigicamHud(
   ctx.shadowBlur = 4;
   ctx.fillText(isRecording ? 'REC  SP' : 'AF-S  FINE', 50, 41);
 
-  // 3. 右上の平成デジカメ風バッテリーアイコン
   const bx = w - 68;
   const by = 27;
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.82)';
@@ -1171,7 +1201,6 @@ export function drawDigicamHud(
   ctx.fillRect(bx + 3, by + 3, 9, 10);
   ctx.fillRect(bx + 14, by + 3, 9, 10);
 
-  // 4. 左下のF値・シャッタースピード表記
   ctx.font = '600 13px "Share Tech Mono", monospace';
   ctx.fillStyle = 'rgba(255, 255, 255, 0.75)';
   ctx.fillText('F2.8  1/125  ISO200', 26, h - 22);
@@ -1179,9 +1208,6 @@ export function drawDigicamHud(
   ctx.restore();
 }
 
-/**
- * SNS投稿時の拡散導線になる控えめな「GLASS CAM」透かしロゴ
- */
 export function drawWatermark(ctx: CanvasRenderingContext2D, w: number, h: number) {
   ctx.save();
   const rightX = w - 22;
@@ -1194,7 +1220,6 @@ export function drawWatermark(ctx: CanvasRenderingContext2D, w: number, h: numbe
   ctx.shadowBlur = 4;
   ctx.fillText('GLASS CAM', rightX, baseY);
 
-  // テキスト左横に小さなガラス球アイコン
   const iconX = rightX - 96;
   const iconY = baseY - 4;
   ctx.strokeStyle = 'rgba(255, 252, 235, 0.65)';
