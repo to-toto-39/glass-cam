@@ -151,7 +151,7 @@ export function drawSevenSegmentText(
 }
 
 // ==========================================
-// 2. サンプル画像・色抽出・背景空間
+// 2. サンプル画像・昼夜判定・色抽出・背景空間
 // ==========================================
 
 export function createDefaultSampleImage(): HTMLCanvasElement {
@@ -160,43 +160,88 @@ export function createDefaultSampleImage(): HTMLCanvasElement {
   c.height = 800;
   const ctx = c.getContext('2d')!;
 
-  const sky = ctx.createLinearGradient(0, 0, 0, 520);
-  sky.addColorStop(0, '#1e3a8a');
-  sky.addColorStop(0.45, '#6d4c7d');
-  sky.addColorStop(0.78, '#e07a5f');
-  sky.addColorStop(1, '#fbbf24');
+  // 昼の爽やかな青空と海・緑の風景サンプル
+  const sky = ctx.createLinearGradient(0, 0, 0, 480);
+  sky.addColorStop(0, '#2563eb');
+  sky.addColorStop(0.55, '#60a5fa');
+  sky.addColorStop(1, '#bae6fd');
   ctx.fillStyle = sky;
   ctx.fillRect(0, 0, 800, 800);
 
-  ctx.fillStyle = '#2d264b';
+  // 白い雲
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
   ctx.beginPath();
-  ctx.moveTo(0, 490);
-  ctx.quadraticCurveTo(220, 390, 440, 475);
-  ctx.quadraticCurveTo(630, 405, 800, 465);
-  ctx.lineTo(800, 560);
-  ctx.lineTo(0, 560);
+  ctx.arc(210, 220, 68, 0, Math.PI * 2);
+  ctx.arc(275, 210, 84, 0, Math.PI * 2);
+  ctx.arc(345, 225, 62, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 遠くの緑の丘
+  ctx.fillStyle = '#3b7a57';
+  ctx.beginPath();
+  ctx.moveTo(0, 470);
+  ctx.quadraticCurveTo(240, 380, 460, 455);
+  ctx.quadraticCurveTo(640, 405, 800, 450);
+  ctx.lineTo(800, 530);
+  ctx.lineTo(0, 530);
   ctx.closePath();
   ctx.fill();
 
-  const sea = ctx.createLinearGradient(0, 490, 0, 800);
-  sea.addColorStop(0, '#6b3e62');
-  sea.addColorStop(1, '#1e2438');
+  // 明るい海面
+  const sea = ctx.createLinearGradient(0, 470, 0, 800);
+  sea.addColorStop(0, '#0284c7');
+  sea.addColorStop(1, '#0369a1');
   ctx.fillStyle = sea;
-  ctx.fillRect(0, 490, 800, 310);
+  ctx.fillRect(0, 470, 800, 330);
 
-  const lights = ['#fef08a', '#fb923c', '#38bdf8', '#f472b6', '#ffffff'];
-  for (let i = 0; i < 90; i++) {
+  // 水面の太陽のキラキラ
+  for (let i = 0; i < 65; i++) {
     const lx = (i * 97) % 800;
-    const ly = 480 + ((i * 53) % 240);
-    const r = (i % 4) + 2;
-    ctx.fillStyle = lights[i % lights.length];
-    ctx.globalAlpha = 0.82;
+    const ly = 480 + ((i * 53) % 260);
+    const r = (i % 3) + 2;
+    ctx.fillStyle = '#ffffff';
+    ctx.globalAlpha = 0.65;
     ctx.beginPath();
     ctx.arc(lx, ly, r, 0, Math.PI * 2);
     ctx.fill();
   }
   ctx.globalAlpha = 1;
   return c;
+}
+
+/**
+ * 画像の明るさ（平均輝度と暗部比率）を解析し、昼（false）か夜（true）かを判定する
+ */
+export function detectImageIsNight(source: HTMLImageElement | HTMLCanvasElement): boolean {
+  const sampleCanvas = document.createElement('canvas');
+  sampleCanvas.width = 48;
+  sampleCanvas.height = 48;
+  const ctx = sampleCanvas.getContext('2d');
+  if (!ctx) return false;
+
+  ctx.drawImage(source, 0, 0, 48, 48);
+  const data = ctx.getImageData(0, 0, 48, 48).data;
+
+  let totalLum = 0;
+  let darkPixels = 0;
+  const pixelCount = data.length / 4;
+
+  for (let i = 0; i < data.length; i += 4) {
+    const r = data[i];
+    const g = data[i + 1];
+    const b = data[i + 2];
+    const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+    totalLum += lum;
+    if (lum < 75) {
+      darkPixels++;
+    }
+  }
+
+  const avgLum = totalLum / pixelCount;
+  const darkRatio = darkPixels / pixelCount;
+
+  // 平均輝度が低い、または画面の65%以上が暗い夜景・室内イルミネーションなら「夜」と判定
+  return avgLum < 105 || (avgLum < 122 && darkRatio > 0.65);
 }
 
 export function extractColorsFromSource(source: HTMLImageElement | HTMLCanvasElement): string[] {
@@ -367,7 +412,7 @@ export function drawBlurredPhotoBackdrop(
 }
 
 // ==========================================
-// 3. 実写光学ガラス球レンダリング（ライトラップ境界融合＋自然屈折）
+// 3. 実写光学ガラス球レンダリング
 // ==========================================
 
 export function renderWorldInsideSphere(
@@ -420,26 +465,22 @@ export function renderWorldInsideSphere(
         const v = Math.min(size - 1, Math.max(0, Math.round((shiftedNy * scale * dir * 0.5 + 0.5) * (size - 1))));
         const sIdx = (v * size + u) * 4;
 
-        // ガラス外周のわずかな色収差
         const edgeShift = Math.round(Math.pow(r, 2.5) * 4.5);
         const uRed = Math.min(size - 1, u + edgeShift);
         const uBlue = Math.max(0, u - edgeShift);
         const rIdx = (v * size + uRed) * 4;
         const bIdx = (v * size + uBlue) * 4;
 
-        // コントラストを過剰に上げず、実写写真らしい自然な階調を保つ
         const naturalTone = (val: number) => Math.min(255, Math.max(0, (val - 125) * 1.05 + 127));
         let mr = naturalTone(mainPixels[rIdx]);
         let mg = naturalTone(mainPixels[sIdx + 1]);
         let mb = naturalTone(mainPixels[bIdx + 2]);
 
-        // 外周80%〜100%：背景の光がガラスの縁に屈折・回り込み（ライトラップ）して境界のイラスト感を消す
         if (r > 0.8) {
           const rimT = Math.min(1, (r - 0.8) / 0.2);
           const glassShadow = Math.sin(rimT * Math.PI) * 0.1;
           const bgRefractBlend = Math.pow(rimT, 1.55) * 0.82;
 
-          // 背後の景色がガラスの厚みで逆向き・圧縮されて透過する
           const bgScale = (1.12 - rimT * 0.62) * -0.9;
           const bu = Math.min(size - 1, Math.max(0, Math.round((nx * bgScale * 0.5 + 0.5) * (size - 1))));
           const bv = Math.min(size - 1, Math.max(0, Math.round((ny * bgScale * 0.5 + 0.5) * (size - 1))));
@@ -454,7 +495,6 @@ export function renderWorldInsideSphere(
           mb = (mb * (1 - bgRefractBlend) + tintB * bgRefractBlend) * (1 - glassShadow);
         }
 
-        // 最外周3pxを背景のボケにふわっと溶け込ませる（パキッとした切り抜き輪郭を消す）
         const edgeAlpha = r > 0.975 ? Math.max(0, 1 - (r - 0.975) / 0.025) : 1;
 
         dPixels[idx] = Math.round(mr);
@@ -471,9 +511,6 @@ export function renderWorldInsideSphere(
   return out;
 }
 
-/**
- * 幾何学的な「円弧線」を廃止し、実写のガラス球に映り込む有機的な空・光の滲みだけを描画する光学レイヤー
- */
 export function drawParallaxCrystalLayer(
   ctx: CanvasRenderingContext2D,
   cx: number,
@@ -488,7 +525,6 @@ export function drawParallaxCrystalLayer(
   ctx.arc(cx, cy, r * 0.99, 0, Math.PI * 2);
   ctx.clip();
 
-  // 1. 球体の自然な陰影（ベクター的な黒縁ではなく、ごく薄い透明感の陰影）
   const lightX = cx - r * 0.16 + tiltX * 26;
   const lightY = cy - r * 0.2 + tiltY * 26;
   const innerShade = ctx.createRadialGradient(lightX, lightY, r * 0.45, cx, cy, r);
@@ -499,7 +535,6 @@ export function drawParallaxCrystalLayer(
   ctx.fillStyle = innerShade;
   ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
 
-  // 2. スノードーム特有の「厚底ガラスの水溜まり屈折」
   if (isSnowdome) {
     ctx.save();
     ctx.globalCompositeOperation = 'screen';
@@ -514,14 +549,12 @@ export function drawParallaxCrystalLayer(
     ctx.restore();
   }
 
-  // 3. 実写ガラス玉特有の「空の柔らかな映り込み」（コンパスで描いた円弧線を廃止し、ぼかした光源グラデにする）
   const specOx = tiltX * 26;
   const specOy = tiltY * 26;
 
   ctx.save();
   ctx.globalCompositeOperation = 'screen';
 
-  // 左上の柔らかな空・太陽の照り返し（楕円グラデーションで自然に消える）
   const skyReflect = ctx.createRadialGradient(
     cx - r * 0.38 + specOx,
     cy - r * 0.42 + specOy,
@@ -539,7 +572,6 @@ export function drawParallaxCrystalLayer(
   ctx.ellipse(cx - r * 0.34 + specOx, cy - r * 0.38 + specOy, r * 0.42, r * 0.24, -0.68, 0, Math.PI * 2);
   ctx.fill();
 
-  // 光源の小さな核（滲みのあるスポット反射）
   const sunSpot = ctx.createRadialGradient(
     cx - r * 0.44 + specOx * 1.1,
     cy - r * 0.46 + specOy * 1.1,
@@ -556,7 +588,6 @@ export function drawParallaxCrystalLayer(
   ctx.arc(cx - r * 0.44 + specOx * 1.1, cy - r * 0.46 + specOy * 1.1, r * 0.12, 0, Math.PI * 2);
   ctx.fill();
 
-  // 4. 底面の内部集光（コースティクス：ガラスを通過した光が下に溜まる現象）
   const cX = cx + r * 0.05 - tiltX * 26;
   const cY = cy + r * 0.78 - tiltY * 14;
   const innerCaustic = ctx.createRadialGradient(cX, cY, 4, cX, cY, r * 0.48);
@@ -706,7 +737,7 @@ export function drawPlanetariumDomeOverlay(
 }
 
 // ==========================================
-// 5. 実写質感スノードーム台座（ピクセル質感焼き込み＋環境光反射＋刻印プレート）
+// 5. 実写質感スノードーム台座
 // ==========================================
 
 export function createRealisticBaseCanvas(
@@ -750,7 +781,6 @@ export function createRealisticBaseCanvas(
     return g;
   };
 
-  // 1. 最下段ベースフット
   ctx.save();
   ctx.fillStyle = makeMaterialGrad(cx - 188, cx + 188);
   ctx.beginPath();
@@ -762,7 +792,6 @@ export function createRealisticBaseCanvas(
   ctx.fill();
   ctx.restore();
 
-  // 2. 中段メイン胴体
   ctx.save();
   ctx.beginPath();
   ctx.moveTo(cx - 144, 18);
@@ -776,7 +805,6 @@ export function createRealisticBaseCanvas(
   ctx.fillStyle = makeMaterialGrad(cx - 174, cx + 174);
   ctx.fillRect(0, 18, w, 95);
 
-  // 天然木目・金属ヘアラインの有機的描画
   if (style === 'wood') {
     for (let i = 0; i < 42; i++) {
       const y = 19 + i * 2.2;
@@ -801,14 +829,12 @@ export function createRealisticBaseCanvas(
     }
   }
 
-  // 上部ネックリングの影
   const neckShadow = ctx.createLinearGradient(0, 18, 0, 44);
   neckShadow.addColorStop(0, 'rgba(0, 0, 0, 0.72)');
   neckShadow.addColorStop(1, 'rgba(0, 0, 0, 0)');
   ctx.fillStyle = neckShadow;
   ctx.fillRect(0, 18, w, 26);
 
-  // 下部フット境界の影
   const footCrease = ctx.createLinearGradient(0, 82, 0, 102);
   footCrease.addColorStop(0, 'rgba(0, 0, 0, 0)');
   footCrease.addColorStop(1, 'rgba(0, 0, 0, 0.62)');
@@ -817,7 +843,6 @@ export function createRealisticBaseCanvas(
 
   ctx.restore();
 
-  // 3. 最上段：ガラス球を受け止めるネックリング＆天面パース
   ctx.save();
   ctx.fillStyle = makeMaterialGrad(cx - 152, cx + 152);
   ctx.beginPath();
@@ -833,7 +858,6 @@ export function createRealisticBaseCanvas(
   ctx.ellipse(cx, 15, 144, 13, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // 写真の色がガラスを透過して台座手前に落ちるリアルな環境光反射（カラーブリード）
   ctx.globalCompositeOperation = 'screen';
   const envBounce = ctx.createRadialGradient(cx, 23, 4, cx, 24, 92);
   envBounce.addColorStop(0, ambientColor);
@@ -845,7 +869,6 @@ export function createRealisticBaseCanvas(
   ctx.fill();
   ctx.restore();
 
-  // 4. ベクター的なツルツル感を消すため、ピクセル単位の微細マテリアル粒子ノイズを焼き込む
   const imgData = ctx.getImageData(0, 0, w, h);
   const px = imgData.data;
   for (let i = 0; i < px.length; i += 4) {
@@ -861,7 +884,6 @@ export function createRealisticBaseCanvas(
   return c;
 }
 
-// 落ち着いた金属彫り込みプレート（イラスト調のリベット丸ポチを廃止し、実写の刻印風デザインに）
 export function drawEngravedPlate(ctx: CanvasRenderingContext2D, cx: number, topY: number, text: string) {
   const trimmed = text.trim();
   const pw = 212;
@@ -870,13 +892,11 @@ export function drawEngravedPlate(ctx: CanvasRenderingContext2D, cx: number, top
 
   ctx.save();
 
-  // プレートの微細な落ち影
   ctx.fillStyle = 'rgba(0, 0, 0, 0.48)';
   ctx.beginPath();
   ctx.roundRect(px, topY + 2, pw, ph, 4);
   ctx.fill();
 
-  // 落ち着いたアンティークメタル枠
   const metal = ctx.createLinearGradient(px, topY, px + pw, topY);
   metal.addColorStop(0, 'rgba(65, 50, 26, 0.88)');
   metal.addColorStop(0.35, 'rgba(185, 152, 92, 0.92)');
@@ -888,13 +908,11 @@ export function drawEngravedPlate(ctx: CanvasRenderingContext2D, cx: number, top
   ctx.roundRect(px, topY, pw, ph, 4);
   ctx.fill();
 
-  // 内側の彫り込み面
   ctx.fillStyle = 'rgba(16, 13, 10, 0.82)';
   ctx.beginPath();
   ctx.roundRect(px + 2, topY + 2, pw - 4, ph - 4, 2.5);
   ctx.fill();
 
-  // 刻印テキスト（日本語・英数字どちらでも綺麗に収まるフォント設定）
   ctx.textAlign = 'center';
   if (trimmed.length > 0) {
     ctx.fillStyle = '#f2deb3';

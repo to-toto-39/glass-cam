@@ -18,6 +18,7 @@ import { soundEngine } from './utils/soundEngine';
 import {
   drawSevenSegmentText,
   createDefaultSampleImage,
+  detectImageIsNight,
   extractColorsFromSource,
   drawAmbientGlassBackdrop,
   drawBlurredPhotoBackdrop,
@@ -34,13 +35,24 @@ import {
 
 type TweakSubTab = 'main' | 'effect' | 'filter';
 
+type PhotoItem = {
+  source: HTMLImageElement | HTMLCanvasElement;
+  dateStr: string;
+  isNight: boolean;
+  colors: string[];
+  sphereNormal: HTMLCanvasElement;
+  sphereInvert: HTMLCanvasElement;
+  insideDome: HTMLCanvasElement;
+  planet: HTMLCanvasElement;
+};
+
 const TWEAK_TABS: { id: TweakSubTab; label: string }[] = [
   { id: 'main', label: 'メイン' },
   { id: 'effect', label: 'エフェクト' },
   { id: 'filter', label: 'フィルター' },
 ];
 
-const SETTINGS_STORAGE_KEY = 'glass-cam-settings-v2';
+const SETTINGS_STORAGE_KEY = 'glass-cam-settings-v3';
 
 type SavedSettings = {
   activePresetId: string;
@@ -51,6 +63,7 @@ type SavedSettings = {
   marbleInvert: boolean;
   handHold: boolean;
   lensOffsetY: number;
+  marbleCenterY: number;
   bgStyle: 'photo' | 'dark';
   bgBlur: number;
   lightIntensity: number;
@@ -69,6 +82,7 @@ function loadInitialSettings(): SavedSettings {
     marbleInvert: false,
     handHold: false,
     lensOffsetY: 0.14,
+    marbleCenterY: 346,
     bgStyle: 'photo',
     bgBlur: 7,
     lightIntensity: 60,
@@ -94,6 +108,15 @@ function getTodayFormatted(): string {
   return `${y}.${m}.${day}`;
 }
 
+function formatFileDate(lastModified?: number): string {
+  if (!lastModified) return getTodayFormatted();
+  const d = new Date(lastModified);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}.${m}.${day}`;
+}
+
 export function App() {
   const initial = useRef<SavedSettings>(loadInitialSettings()).current;
 
@@ -106,6 +129,9 @@ export function App() {
   const [handHold, setHandHold] = useState<boolean>(initial.handHold);
   const [lensOffsetY, setLensOffsetY] = useState<number>(initial.lensOffsetY);
 
+  // ビー玉の画面上のY座標（指で上下ドラッグして自由に動かせる）
+  const [marbleCenterY, setMarbleCenterY] = useState<number>(initial.marbleCenterY);
+
   const [bgStyle, setBgStyle] = useState<'photo' | 'dark'>(initial.bgStyle);
   const [hasCustomBg, setHasCustomBg] = useState<boolean>(false);
   const [bgBlur, setBgBlur] = useState<number>(initial.bgBlur);
@@ -114,7 +140,6 @@ export function App() {
   const [planetZoom, setPlanetZoom] = useState<number>(1.0);
   const [planetAngle, setPlanetAngle] = useState<number>(0);
 
-  // 台座プレート専用テキスト ＆ デジタル日付テキスト
   const [plateText, setPlateText] = useState<string>(initial.plateText);
   const [dateText, setDateText] = useState<string>(() => getTodayFormatted());
   const [ledColor, setLedColor] = useState<LedColorMode>(initial.ledColor);
@@ -123,9 +148,14 @@ export function App() {
   const [openDrawer, setOpenDrawer] = useState<'none' | 'text' | 'tweak'>('none');
   const [tweakTab, setTweakTab] = useState<TweakSubTab>('main');
 
-  const [shakeNotice, setShakeNotice] = useState<boolean>(false);
+  const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [isRecording, setIsRecording] = useState<boolean>(false);
+  const [recordProgress, setRecordProgress] = useState<number>(0);
   const [savedPreviewUrl, setSavedPreviewUrl] = useState<string | null>(null);
+
+  // 複数枚写真スライドショー管理
+  const [photoCount, setPhotoCount] = useState<number>(1);
+  const [currentPhotoIdx, setCurrentPhotoIdx] = useState<number>(0);
 
   const [soundOn, setSoundOn] = useState<boolean>(false);
   const [sensorActive, setSensorActive] = useState<boolean>(false);
@@ -136,24 +166,37 @@ export function App() {
   const bgInputRef = useRef<HTMLInputElement | null>(null);
   const plateInputRef = useRef<HTMLInputElement | null>(null);
 
-  const sourceImageRef = useRef<HTMLImageElement | HTMLCanvasElement | null>(null);
+  const photoItemsRef = useRef<PhotoItem[]>([]);
+  const currentIdxRef = useRef<number>(0);
+  const prevIdxRef = useRef<number | null>(null);
+  const fadeStartTimeRef = useRef<number>(0);
+
   const customBgImageRef = useRef<HTMLImageElement | HTMLCanvasElement | null>(null);
   const hasCustomBgRef = useRef<boolean>(false);
-
-  const sphereNormalRef = useRef<HTMLCanvasElement | null>(null);
-  const sphereInvertRef = useRef<HTMLCanvasElement | null>(null);
-  const insideDomeRef = useRef<HTMLCanvasElement | null>(null);
   const baseCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const planetRef = useRef<HTMLCanvasElement | null>(null);
   const grainRef = useRef<HTMLCanvasElement | null>(null);
 
-  const extractedColorsRef = useRef<string[]>(['#fff3b0', '#fb923c', '#38bdf8']);
   const particlesRef = useRef<Particle[]>([]);
   const particleModeRef = useRef<ParticleMode>(initial.particleMode);
 
   const targetTiltRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const smoothTiltRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const lastShakeTimeRef = useRef<number>(0);
+
+  // 指でビー玉を上下にドラッグするための状態Ref
+  const dragStateRef = useRef<{
+    active: boolean;
+    startClientY: number;
+    startMarbleY: number;
+    moved: boolean;
+  }>({ active: false, startClientY: 0, startMarbleY: initial.marbleCenterY, moved: false });
+
+  const showBanner = useCallback((msg: string, duration = 2200) => {
+    setStatusBanner(msg);
+    setTimeout(() => {
+      setStatusBanner((prev) => (prev === msg ? null : prev));
+    }, duration);
+  }, []);
 
   useEffect(() => {
     try {
@@ -166,6 +209,7 @@ export function App() {
         marbleInvert,
         handHold,
         lensOffsetY,
+        marbleCenterY,
         bgStyle,
         bgBlur,
         lightIntensity,
@@ -186,6 +230,7 @@ export function App() {
     marbleInvert,
     handHold,
     lensOffsetY,
+    marbleCenterY,
     bgStyle,
     bgBlur,
     lightIntensity,
@@ -203,7 +248,9 @@ export function App() {
   }, [hasCustomBg]);
 
   useEffect(() => {
-    baseCanvasRef.current = createRealisticBaseCanvas(baseStyle, extractedColorsRef.current[0]);
+    const activeItem = photoItemsRef.current[currentIdxRef.current];
+    const accent = activeItem?.colors[0] || '#fff3b0';
+    baseCanvasRef.current = createRealisticBaseCanvas(baseStyle, accent);
   }, [baseStyle]);
 
   const toggleSound = () => {
@@ -262,15 +309,18 @@ export function App() {
     setOpenDrawer((prev) => (prev === target ? 'none' : target));
   };
 
-  const initParticles = useCallback((mode: ParticleMode, boost = false) => {
+  const initParticles = useCallback((mode: ParticleMode, boost = false, customPalette?: string[]) => {
     if (mode === 'none') {
       particlesRef.current = [];
       return;
     }
 
+    const activeItem = photoItemsRef.current[currentIdxRef.current];
+    const extracted = customPalette || activeItem?.colors || ['#fff3b0', '#fb923c', '#38bdf8'];
+
     const palette =
       mode === 'photo'
-        ? extractedColorsRef.current
+        ? extracted
         : mode === 'snow'
           ? ['#ffffff', '#f0f9ff', '#e0f2fe']
           : ['#fde047', '#f59e0b', '#fef08a', '#ffffff'];
@@ -293,44 +343,118 @@ export function App() {
     particlesRef.current = list;
   }, []);
 
-  const rebuildSpheres = useCallback(
+  // 1枚の画像からレンズキャッシュ・昼夜判定・抽出色を構築
+  const buildPhotoItem = useCallback(
     (
-      mainImg: HTMLImageElement | HTMLCanvasElement,
-      bgImg: HTMLImageElement | HTMLCanvasElement,
-      offsetY: number
-    ) => {
-      sphereNormalRef.current = renderWorldInsideSphere(mainImg, bgImg, 520, false, offsetY);
-      sphereInvertRef.current = renderWorldInsideSphere(mainImg, bgImg, 520, true, offsetY);
-      insideDomeRef.current = renderInsideDomeWorld(mainImg, 600, 750, offsetY);
+      img: HTMLImageElement | HTMLCanvasElement,
+      dateStr: string,
+      offsetY: number,
+      customBg: HTMLImageElement | HTMLCanvasElement | null
+    ): PhotoItem => {
+      const bg = customBg || img;
+      return {
+        source: img,
+        dateStr,
+        isNight: detectImageIsNight(img),
+        colors: extractColorsFromSource(img),
+        sphereNormal: renderWorldInsideSphere(img, bg, 500, false, offsetY),
+        sphereInvert: renderWorldInsideSphere(img, bg, 500, true, offsetY),
+        insideDome: renderInsideDomeWorld(img, 600, 750, offsetY),
+        planet: renderTinyPlanet(img, 520),
+      };
     },
     []
   );
 
-  useEffect(() => {
-    if (!sourceImageRef.current) return;
-    const activeBg =
-      hasCustomBgRef.current && customBgImageRef.current ? customBgImageRef.current : sourceImageRef.current;
-    rebuildSpheres(sourceImageRef.current, activeBg, lensOffsetY);
-  }, [lensOffsetY, rebuildSpheres]);
+  // 写真リスト（1枚または複数枚）をセットし、昼夜を自動認識して初期スタイルを切り替える
+  const applyPhotoList = useCallback(
+    (items: PhotoItem[], autoDetectDayNight = true) => {
+      if (items.length === 0) return;
+      photoItemsRef.current = items;
+      currentIdxRef.current = 0;
+      prevIdxRef.current = null;
+      setPhotoCount(items.length);
+      setCurrentPhotoIdx(0);
 
-  const prepareImageCaches = useCallback(
-    (img: HTMLImageElement | HTMLCanvasElement) => {
-      sourceImageRef.current = img;
-      const activeBg = hasCustomBgRef.current && customBgImageRef.current ? customBgImageRef.current : img;
-      const colors = extractColorsFromSource(img);
-      extractedColorsRef.current = colors;
-      baseCanvasRef.current = createRealisticBaseCanvas(baseStyle, colors[0]);
-      rebuildSpheres(img, activeBg, lensOffsetY);
-      planetRef.current = renderTinyPlanet(img, 540);
-      initParticles(particleModeRef.current, true);
+      const first = items[0];
+      setDateText(first.dateStr);
+      baseCanvasRef.current = createRealisticBaseCanvas(baseStyle, first.colors[0]);
+
+      if (autoDetectDayNight) {
+        if (first.isNight) {
+          applyStylePreset('memory_dome');
+          initParticles('photo', true, first.colors);
+          showBanner(
+            items.length > 1
+              ? `🌙 夜景を認識 → 思い出ドーム（${items.length}枚選択中）`
+              : '🌙 夜景を認識 → 思い出ドームに設定'
+          );
+        } else {
+          applyStylePreset('clear_marble');
+          initParticles('none', false, first.colors);
+          showBanner(
+            items.length > 1
+              ? `☀️ 昼の景色を認識 → クリア玉（${items.length}枚選択中）`
+              : '☀️ 昼の景色を認識 → クリア玉に設定'
+          );
+        }
+      } else {
+        initParticles(particleModeRef.current, true, first.colors);
+      }
     },
-    [initParticles, rebuildSpheres, lensOffsetY, baseStyle]
+    [applyStylePreset, baseStyle, initParticles, showBanner]
   );
 
+  // スライドショーで次の写真へ滑らかにクロスフェード切り替え
+  const switchToPhotoIndex = useCallback(
+    (nextIdx: number) => {
+      const items = photoItemsRef.current;
+      if (items.length <= 1) return;
+      const safeIdx = ((nextIdx % items.length) + items.length) % items.length;
+      if (safeIdx === currentIdxRef.current) return;
+
+      prevIdxRef.current = currentIdxRef.current;
+      currentIdxRef.current = safeIdx;
+      fadeStartTimeRef.current = performance.now();
+      setCurrentPhotoIdx(safeIdx);
+
+      const nextItem = items[safeIdx];
+      setDateText(nextItem.dateStr);
+      baseCanvasRef.current = createRealisticBaseCanvas(baseStyle, nextItem.colors[0]);
+
+      // 切り替え時に新しい写真の色で粒子をふわっと舞い上げる
+      if (particleModeRef.current !== 'none') {
+        const palette =
+          particleModeRef.current === 'photo'
+            ? nextItem.colors
+            : particleModeRef.current === 'snow'
+              ? ['#ffffff', '#f0f9ff', '#e0f2fe']
+              : ['#fde047', '#f59e0b', '#fef08a', '#ffffff'];
+        particlesRef.current.forEach((p, idx) => {
+          p.color = palette[idx % palette.length];
+          p.vx += (Math.random() - 0.5) * 4.5;
+          p.vy = -(1.5 + Math.random() * 4.0);
+        });
+      }
+    },
+    [baseStyle]
+  );
+
+  // lensOffsetY 変更時に全写真の球体・ドームキャッシュを再構築
+  useEffect(() => {
+    if (photoItemsRef.current.length === 0) return;
+    const customBg = hasCustomBgRef.current ? customBgImageRef.current : null;
+    photoItemsRef.current = photoItemsRef.current.map((item) =>
+      buildPhotoItem(item.source, item.dateStr, lensOffsetY, customBg)
+    );
+  }, [lensOffsetY, buildPhotoItem]);
+
+  // 初回マウント時にサンプル画像を読み込み
   useEffect(() => {
     grainRef.current = createGrainCanvas(300);
     const sample = createDefaultSampleImage();
-    prepareImageCaches(sample);
+    const item = buildPhotoItem(sample, getTodayFormatted(), lensOffsetY, null);
+    applyPhotoList([item], false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -338,35 +462,97 @@ export function App() {
     initParticles(particleMode, true);
   }, [particleMode, initParticles]);
 
-  const triggerShakeEffect = useCallback((strength = 1.0) => {
-    const now = Date.now();
-    if (now - lastShakeTimeRef.current < 320) return;
-    lastShakeTimeRef.current = now;
+  // 複数枚選択中のプレビュー自動スライド（録画中以外も2.6秒ごとに切り替え確認できる）
+  useEffect(() => {
+    if (photoCount <= 1 || isRecording) return;
+    const timer = setInterval(() => {
+      switchToPhotoIndex(currentIdxRef.current + 1);
+    }, 2600);
+    return () => clearInterval(timer);
+  }, [photoCount, isRecording, switchToPhotoIndex]);
 
-    if (typeof navigator !== 'undefined' && navigator.vibrate) {
-      navigator.vibrate([12, 25, 12]);
+  const triggerShakeEffect = useCallback(
+    (strength = 1.0) => {
+      const now = Date.now();
+      if (now - lastShakeTimeRef.current < 320) return;
+      lastShakeTimeRef.current = now;
+
+      if (typeof navigator !== 'undefined' && navigator.vibrate) {
+        navigator.vibrate([12, 25, 12]);
+      }
+      soundEngine.playGlassShake(strength);
+
+      if (particleModeRef.current !== 'none') {
+        particlesRef.current.forEach((p) => {
+          p.vx += (Math.random() - 0.5) * 7.5 * strength;
+          p.vy = -(2.4 + Math.random() * 6.0 * strength);
+        });
+      }
+
+      showBanner('✨ シャラシャラ…！', 950);
+    },
+    [showBanner]
+  );
+
+  // ==========================================
+  // プレビュー上の指操作（上下ドラッグでビー玉移動 ＆ 短タップで粒子・台座入力）
+  // ==========================================
+  const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    e.currentTarget.setPointerCapture(e.pointerId);
+    dragStateRef.current = {
+      active: true,
+      startClientY: e.clientY,
+      startMarbleY: marbleCenterY,
+      moved: false,
+    };
+  };
+
+  const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    // PCマウスの傾き視差
+    if (e.pointerType === 'mouse' && !dragStateRef.current.active) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      const nx = ((e.clientX - rect.left) / rect.width - 0.5) * 2;
+      const ny = ((e.clientY - rect.top) / rect.height - 0.5) * 2;
+      targetTiltRef.current = { x: nx, y: ny };
+      return;
     }
-    soundEngine.playGlassShake(strength);
 
-    if (particleModeRef.current !== 'none') {
-      particlesRef.current.forEach((p) => {
-        p.vx += (Math.random() - 0.5) * 7.5 * strength;
-        p.vy = -(2.4 + Math.random() * 6.0 * strength);
-      });
+    if (!dragStateRef.current.active) return;
+
+    const deltaScreenY = e.clientY - dragStateRef.current.startClientY;
+    if (Math.abs(deltaScreenY) > 7) {
+      dragStateRef.current.moved = true;
     }
 
-    setShakeNotice(true);
-    setTimeout(() => setShakeNotice(false), 1100);
-  }, []);
+    if (dragStateRef.current.moved && (lensMode === 'marble' || lensMode === 'snowdome')) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      const scaleY = 750 / rect.height;
+      const rawY = dragStateRef.current.startMarbleY + deltaScreenY * scaleY;
+      const minY = lensMode === 'marble' ? 235 : 230;
+      const maxY = lensMode === 'marble' ? 455 : 350;
+      const clampedY = Math.round(Math.max(minY, Math.min(maxY, rawY)));
+      setMarbleCenterY(clampedY);
+    }
+  };
 
-  // プレビュー画面のタップ処理（スノードームの台座をタップしたときは文字入力を開く）
-  const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const handleCanvasPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!dragStateRef.current.active) return;
+    const wasMoved = dragStateRef.current.moved;
+    dragStateRef.current.active = false;
+
+    if (wasMoved) {
+      triggerHaptic(false);
+      return;
+    }
+
+    // ドラッグではなく短いタップだった場合
     if (lensMode === 'snowdome') {
       const rect = e.currentTarget.getBoundingClientRect();
       const canvasY = ((e.clientY - rect.top) / rect.height) * 750;
       const canvasX = ((e.clientX - rect.left) / rect.width) * 600;
-      // 台座プレート付近のタップ判定
-      if (canvasY >= 475 && canvasY <= 615 && canvasX >= 110 && canvasX <= 490) {
+      const domeCy = Math.min(350, marbleCenterY);
+      const baseY = domeCy + 224 - 24;
+      if (canvasY >= baseY + 15 && canvasY <= baseY + 95 && canvasX >= 110 && canvasX <= 490) {
         triggerHaptic(true);
         setOpenDrawer('text');
         setTimeout(() => {
@@ -375,9 +561,21 @@ export function App() {
         return;
       }
     }
+
+    // 複数枚選択中ならタップで次の写真へ送る＋粒子も舞わせる
+    if (photoItemsRef.current.length > 1) {
+      switchToPhotoIndex(currentIdxRef.current + 1);
+    }
     triggerShakeEffect(1.0);
   };
 
+  const handlePointerLeaveCanvas = () => {
+    targetTiltRef.current = { x: 0, y: 0 };
+  };
+
+  // ==========================================
+  // 加速度・ジャイロセンサー
+  // ==========================================
   const attachMotionListeners = useCallback(() => {
     const handleOrientation = (e: DeviceOrientationEvent) => {
       if (e.gamma === null || e.beta === null) return;
@@ -451,40 +649,38 @@ export function App() {
     }
   }, [attachMotionListeners]);
 
-  const handlePointerMoveOnCanvas = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (e.pointerType !== 'mouse') return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    const nx = ((e.clientX - rect.left) / rect.width - 0.5) * 2;
-    const ny = ((e.clientY - rect.top) / rect.height - 0.5) * 2;
-    targetTiltRef.current = { x: nx, y: ny };
-  };
+  // 1枚または複数枚の写真ファイル読み込み（最大10枚）
+  const handleMainFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = e.target.files;
+    if (!fileList || fileList.length === 0) return;
 
-  const handlePointerLeaveCanvas = () => {
-    targetTiltRef.current = { x: 0, y: 0 };
-  };
+    const files = Array.from(fileList).slice(0, 10);
+    const customBg = hasCustomBgRef.current ? customBgImageRef.current : null;
 
-  const handleMainFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const loadedItems = await Promise.all(
+      files.map(
+        (file) =>
+          new Promise<PhotoItem | null>((resolve) => {
+            const reader = new FileReader();
+            reader.onload = () => {
+              const img = new Image();
+              img.onload = () => {
+                resolve(buildPhotoItem(img, formatFileDate(file.lastModified), lensOffsetY, customBg));
+              };
+              img.onerror = () => resolve(null);
+              img.src = reader.result as string;
+            };
+            reader.onerror = () => resolve(null);
+            reader.readAsDataURL(file);
+          })
+      )
+    );
 
-    if (file.lastModified) {
-      const d = new Date(file.lastModified);
-      const y = d.getFullYear();
-      const m = String(d.getMonth() + 1).padStart(2, '0');
-      const day = String(d.getDate()).padStart(2, '0');
-      setDateText(`${y}.${m}.${day}`);
+    const validItems = loadedItems.filter((it): it is PhotoItem => it !== null);
+    if (validItems.length > 0) {
+      applyPhotoList(validItems, true);
+      soundEngine.playGlassShake(0.9);
     }
-
-    const reader = new FileReader();
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        prepareImageCaches(img);
-        soundEngine.playGlassShake(0.9);
-      };
-      img.src = reader.result as string;
-    };
-    reader.readAsDataURL(file);
     e.target.value = '';
   };
 
@@ -499,9 +695,9 @@ export function App() {
         customBgImageRef.current = img;
         setHasCustomBg(true);
         setBgStyle('photo');
-        if (sourceImageRef.current) {
-          rebuildSpheres(sourceImageRef.current, img, lensOffsetY);
-        }
+        photoItemsRef.current = photoItemsRef.current.map((item) =>
+          buildPhotoItem(item.source, item.dateStr, lensOffsetY, img)
+        );
       };
       img.src = reader.result as string;
     };
@@ -513,18 +709,126 @@ export function App() {
     customBgImageRef.current = null;
     setHasCustomBg(false);
     setBgStyle('photo');
-    if (sourceImageRef.current) {
-      rebuildSpheres(sourceImageRef.current, sourceImageRef.current, lensOffsetY);
-    }
+    photoItemsRef.current = photoItemsRef.current.map((item) =>
+      buildPhotoItem(item.source, item.dateStr, lensOffsetY, null)
+    );
   };
 
   // ==========================================
-  // メインCanvasアニメーション＆3D視差描画ループ
+  // メインCanvasアニメーション＆クロスフェード描画ループ
   // ==========================================
   useEffect(() => {
     let animId: number;
     const W = 600;
     const H = 750;
+
+    const drawPhotoLayer = (
+      ctx: CanvasRenderingContext2D,
+      item: PhotoItem,
+      alpha: number,
+      tx: number,
+      ty: number
+    ) => {
+      if (alpha <= 0) return;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+
+      const cx = W / 2;
+      const activeBg = hasCustomBg && customBgImageRef.current ? customBgImageRef.current : item.source;
+
+      if (lensMode === 'snowdome') {
+        const domeCy = Math.min(350, marbleCenterY);
+        if (bgStyle === 'photo') {
+          drawBlurredPhotoBackdrop(ctx, activeBg, W, H, bgBlur, 0.78, tx, ty);
+        } else {
+          drawAmbientGlassBackdrop(ctx, W, H, domeCy, item.colors, tx, ty);
+        }
+
+        const r = 224;
+        const baseY = domeCy + r - 24;
+
+        ctx.save();
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.58)';
+        ctx.beginPath();
+        ctx.ellipse(cx, baseY + 114, 192, 16, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+
+        if (baseCanvasRef.current) {
+          ctx.drawImage(baseCanvasRef.current, cx - 200, baseY - 12);
+        }
+
+        drawEngravedPlate(ctx, cx, baseY + 34, plateText);
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(cx, domeCy, r, 0, Math.PI * 2);
+        ctx.clip();
+        const pScale = 1.07;
+        const dw = r * 2 * pScale;
+        ctx.drawImage(item.sphereNormal, cx - dw / 2 - tx * 14, domeCy - dw / 2 - ty * 14, dw, dw);
+        ctx.restore();
+      } else if (lensMode === 'marble') {
+        const mCy = marbleCenterY;
+        const r = 236;
+
+        if (bgStyle === 'photo') {
+          drawBlurredPhotoBackdrop(ctx, activeBg, W, H, bgBlur, 0.96, tx, ty);
+        } else {
+          drawAmbientGlassBackdrop(ctx, W, H, mCy, item.colors, tx, ty);
+        }
+
+        ctx.save();
+        ctx.globalCompositeOperation = 'screen';
+        const halo = ctx.createRadialGradient(cx, mCy, r * 0.88, cx, mCy, r * 1.18);
+        halo.addColorStop(0, 'rgba(255, 250, 235, 0.22)');
+        halo.addColorStop(0.55, 'rgba(255, 240, 210, 0.08)');
+        halo.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = halo;
+        ctx.beginPath();
+        ctx.arc(cx, mCy, r * 1.18, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+
+        const sphere = marbleInvert ? item.sphereInvert : item.sphereNormal;
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(cx, mCy, r, 0, Math.PI * 2);
+        ctx.clip();
+        const pScale = 1.07;
+        const dw = r * 2 * pScale;
+        ctx.drawImage(sphere, cx - dw / 2 - tx * 15, mCy - dw / 2 - ty * 15, dw, dw);
+        ctx.restore();
+      } else if (lensMode === 'inside') {
+        const pScale = 1.08;
+        const dw = W * pScale;
+        const dh = H * pScale;
+        ctx.drawImage(item.insideDome, (W - dw) / 2 - tx * 18, (H - dh) / 2 - ty * 18, dw, dh);
+      } else if (lensMode === 'planet') {
+        const pCy = 330;
+        ctx.save();
+        ctx.translate(cx, pCy);
+        ctx.rotate(tx * 0.18 + (planetAngle * Math.PI) / 180);
+        ctx.scale(planetZoom, planetZoom);
+        ctx.drawImage(item.planet, -W / 2, -W / 2, W, W);
+        ctx.restore();
+
+        const topFill = ctx.createLinearGradient(0, 0, 0, 90);
+        topFill.addColorStop(0, '#0b1021');
+        topFill.addColorStop(1, 'rgba(11,16,33,0)');
+        ctx.fillStyle = topFill;
+        ctx.fillRect(0, 0, W, 90);
+
+        const botFill = ctx.createLinearGradient(0, H - 180, 0, H);
+        botFill.addColorStop(0, 'rgba(11,16,33,0)');
+        botFill.addColorStop(0.45, '#0b1021');
+        botFill.addColorStop(1, '#070a14');
+        ctx.fillStyle = botFill;
+        ctx.fillRect(0, H - 180, W, 180);
+      }
+
+      ctx.restore();
+    };
 
     const drawParticles = (
       ctx: CanvasRenderingContext2D,
@@ -589,8 +893,9 @@ export function App() {
 
     const render = () => {
       const canvas = canvasRef.current;
-      const src = sourceImageRef.current;
-      if (!canvas || !src) {
+      const items = photoItemsRef.current;
+      const currentItem = items[currentIdxRef.current];
+      if (!canvas || !currentItem) {
         animId = requestAnimationFrame(render);
         return;
       }
@@ -603,81 +908,29 @@ export function App() {
       const ty = smoothTiltRef.current.y;
 
       const cx = W / 2;
-      const cy = 285;
-      const activeBg = hasCustomBg && customBgImageRef.current ? customBgImageRef.current : src;
 
+      // クロスフェード進行度計算（0.65秒かけて滑らかに切り替わる）
+      let fadeAlpha = 1;
+      if (prevIdxRef.current !== null && items[prevIdxRef.current]) {
+        const elapsed = performance.now() - fadeStartTimeRef.current;
+        fadeAlpha = Math.min(1, elapsed / 650);
+        drawPhotoLayer(ctx, items[prevIdxRef.current], 1, tx, ty);
+        if (fadeAlpha >= 1) {
+          prevIdxRef.current = null;
+        }
+      }
+
+      drawPhotoLayer(ctx, currentItem, fadeAlpha, tx, ty);
+
+      // ガラス表面反射・手持ち指・粒子レイヤー
       if (lensMode === 'snowdome') {
-        if (bgStyle === 'photo') {
-          drawBlurredPhotoBackdrop(ctx, activeBg, W, H, bgBlur, 0.78, tx, ty);
-        } else {
-          drawAmbientGlassBackdrop(ctx, W, H, cy, extractedColorsRef.current, tx, ty);
-        }
-
+        const domeCy = Math.min(350, marbleCenterY);
         const r = 224;
-        const baseY = cy + r - 24;
-
-        ctx.save();
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.58)';
-        ctx.beginPath();
-        ctx.ellipse(cx, baseY + 114, 192, 16, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-
-        if (baseCanvasRef.current) {
-          ctx.drawImage(baseCanvasRef.current, cx - 200, baseY - 12);
-        }
-
-        // ユーザーが入力できる台座プレート文字を描画
-        drawEngravedPlate(ctx, cx, baseY + 34, plateText);
-
-        const sphere = sphereNormalRef.current;
-        if (sphere) {
-          ctx.save();
-          ctx.beginPath();
-          ctx.arc(cx, cy, r, 0, Math.PI * 2);
-          ctx.clip();
-          const pScale = 1.07;
-          const dw = r * 2 * pScale;
-          ctx.drawImage(sphere, cx - dw / 2 - tx * 14, cy - dw / 2 - ty * 14, dw, dw);
-          ctx.restore();
-        }
-
-        drawParticles(ctx, tx, ty, { cx, cy, r: r - 2 });
-        drawParallaxCrystalLayer(ctx, cx, cy, r, tx, ty, true);
+        drawParticles(ctx, tx, ty, { cx, cy: domeCy, r: r - 2 });
+        drawParallaxCrystalLayer(ctx, cx, domeCy, r, tx, ty, true);
       } else if (lensMode === 'marble') {
-        const mCy = 346;
+        const mCy = marbleCenterY;
         const r = 236;
-
-        if (bgStyle === 'photo') {
-          drawBlurredPhotoBackdrop(ctx, activeBg, W, H, bgBlur, 0.96, tx, ty);
-        } else {
-          drawAmbientGlassBackdrop(ctx, W, H, mCy, extractedColorsRef.current, tx, ty);
-        }
-
-        ctx.save();
-        ctx.globalCompositeOperation = 'screen';
-        const halo = ctx.createRadialGradient(cx, mCy, r * 0.88, cx, mCy, r * 1.18);
-        halo.addColorStop(0, 'rgba(255, 250, 235, 0.22)');
-        halo.addColorStop(0.55, 'rgba(255, 240, 210, 0.08)');
-        halo.addColorStop(1, 'rgba(0, 0, 0, 0)');
-        ctx.fillStyle = halo;
-        ctx.beginPath();
-        ctx.arc(cx, mCy, r * 1.18, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-
-        const sphere = marbleInvert ? sphereInvertRef.current : sphereNormalRef.current;
-        if (sphere) {
-          ctx.save();
-          ctx.beginPath();
-          ctx.arc(cx, mCy, r, 0, Math.PI * 2);
-          ctx.clip();
-          const pScale = 1.07;
-          const dw = r * 2 * pScale;
-          ctx.drawImage(sphere, cx - dw / 2 - tx * 15, mCy - dw / 2 - ty * 15, dw, dw);
-          ctx.restore();
-        }
-
         drawParticles(ctx, tx, ty, { cx, cy: mCy, r: r - 2 });
         drawParallaxCrystalLayer(ctx, cx, mCy, r, tx, ty, false);
 
@@ -691,52 +944,20 @@ export function App() {
         ctx.fillStyle = bottomFade;
         ctx.fillRect(0, H - 150, W, 150);
       } else if (lensMode === 'inside') {
-        const insideImg = insideDomeRef.current;
-        if (insideImg) {
-          ctx.save();
-          const pScale = 1.08;
-          const dw = W * pScale;
-          const dh = H * pScale;
-          ctx.drawImage(insideImg, (W - dw) / 2 - tx * 18, (H - dh) / 2 - ty * 18, dw, dh);
-          ctx.restore();
-        }
-
         drawParticles(ctx, tx, ty);
         drawPlanetariumDomeOverlay(ctx, W, H, tx, ty);
       } else if (lensMode === 'planet') {
-        const planet = planetRef.current;
-        const pCy = 330;
-        if (planet) {
-          ctx.save();
-          ctx.translate(cx, pCy);
-          ctx.rotate(tx * 0.18 + (planetAngle * Math.PI) / 180);
-          ctx.scale(planetZoom, planetZoom);
-          ctx.drawImage(planet, -W / 2, -W / 2, W, W);
-          ctx.restore();
-
-          const topFill = ctx.createLinearGradient(0, 0, 0, 90);
-          topFill.addColorStop(0, '#0b1021');
-          topFill.addColorStop(1, 'rgba(11,16,33,0)');
-          ctx.fillStyle = topFill;
-          ctx.fillRect(0, 0, W, 90);
-
-          const botFill = ctx.createLinearGradient(0, H - 180, 0, H);
-          botFill.addColorStop(0, 'rgba(11,16,33,0)');
-          botFill.addColorStop(0.45, '#0b1021');
-          botFill.addColorStop(1, '#070a14');
-          ctx.fillStyle = botFill;
-          ctx.fillRect(0, H - 180, W, 180);
-        }
-
         drawParticles(ctx, tx, ty);
-        const vig = ctx.createRadialGradient(cx, pCy, 160, cx, pCy, 380);
+        const vig = ctx.createRadialGradient(cx, 330, 160, cx, 330, 380);
         vig.addColorStop(0, 'rgba(0,0,0,0)');
         vig.addColorStop(1, 'rgba(0,0,0,0.58)');
         ctx.fillStyle = vig;
         ctx.fillRect(0, 0, W, H);
       }
 
+      // 光・質感フィルター
       const intensity = lightIntensity / 100;
+      const focusY = lensMode === 'marble' ? marbleCenterY : 285;
 
       if (filterMode === 'utsurun') {
         ctx.save();
@@ -744,7 +965,7 @@ export function App() {
         ctx.fillRect(0, 0, W, H);
 
         ctx.globalCompositeOperation = 'screen';
-        const flash = ctx.createRadialGradient(cx, cy * 0.95, 20, cx, cy * 0.95, W * 0.72);
+        const flash = ctx.createRadialGradient(cx, focusY * 0.95, 20, cx, focusY * 0.95, W * 0.72);
         flash.addColorStop(0, `rgba(255, 244, 224, ${0.34 * intensity})`);
         flash.addColorStop(0.55, `rgba(255, 214, 170, ${0.12 * intensity})`);
         flash.addColorStop(1, 'rgba(0, 0, 0, 0)');
@@ -821,7 +1042,7 @@ export function App() {
         ctx.fillStyle = `rgba(20, 60, 105, ${0.14 * intensity})`;
         ctx.fillRect(0, 0, W, H);
         ctx.globalCompositeOperation = 'screen';
-        const ccdGlow = ctx.createRadialGradient(cx, cy, 40, cx, cy, W * 0.65);
+        const ccdGlow = ctx.createRadialGradient(cx, focusY, 40, cx, focusY, W * 0.65);
         ccdGlow.addColorStop(0, `rgba(210, 235, 255, ${0.22 * intensity})`);
         ccdGlow.addColorStop(1, 'rgba(0,0,0,0)');
         ctx.fillStyle = ccdGlow;
@@ -834,7 +1055,6 @@ export function App() {
         }
         ctx.restore();
       } else if (filterMode === 'clear' && grainRef.current) {
-        // クリアでもごく自然なカメラセンサー粒子をうっすら重ね、ガラス・背景・台座を1枚の実写として馴染ませる
         ctx.save();
         ctx.globalCompositeOperation = 'soft-light';
         ctx.globalAlpha = 0.28;
@@ -856,9 +1076,9 @@ export function App() {
     lensMode,
     particleMode,
     filterMode,
-    baseStyle,
     marbleInvert,
     handHold,
+    marbleCenterY,
     bgStyle,
     hasCustomBg,
     bgBlur,
@@ -884,6 +1104,7 @@ export function App() {
     link.click();
   };
 
+  // 複数枚なら10秒スライドショー動画、1枚なら5秒動画を録画して保存
   const handleRecordVideo = () => {
     const canvas = canvasRef.current;
     if (!canvas || isRecording) return;
@@ -893,7 +1114,21 @@ export function App() {
       return;
     }
 
+    const totalItems = photoItemsRef.current.length;
+    const isMulti = totalItems > 1;
+    const durationMs = isMulti ? 10000 : 5000;
+
     setIsRecording(true);
+    setRecordProgress(0);
+
+    // 複数枚の場合は1枚目から順番に均等間隔で切り替える
+    if (isMulti) {
+      currentIdxRef.current = 0;
+      prevIdxRef.current = null;
+      setCurrentPhotoIdx(0);
+      setDateText(photoItemsRef.current[0].dateStr);
+    }
+
     triggerShakeEffect(1.2);
 
     const stream = canvas.captureStream(30);
@@ -910,15 +1145,35 @@ export function App() {
       if (e.data.size > 0) chunks.push(e.data);
     };
 
+    const startTime = performance.now();
+    let stepIndex = 0;
+    const intervalPerPhoto = isMulti ? durationMs / totalItems : durationMs;
+
+    const progressTimer = setInterval(() => {
+      const elapsed = performance.now() - startTime;
+      setRecordProgress(Math.min(100, Math.round((elapsed / durationMs) * 100)));
+
+      if (isMulti) {
+        const expectedStep = Math.min(totalItems - 1, Math.floor(elapsed / intervalPerPhoto));
+        if (expectedStep > stepIndex) {
+          stepIndex = expectedStep;
+          switchToPhotoIndex(stepIndex);
+        }
+      }
+    }, 100);
+
     recorder.onstop = () => {
+      clearInterval(progressTimer);
       const blob = new Blob(chunks, { type: mimeType });
       const url = URL.createObjectURL(blob);
       const ext = mimeType.includes('mp4') ? 'mp4' : 'webm';
       const a = document.createElement('a');
       a.href = url;
-      a.download = `glass-cam-movie-${Date.now()}.${ext}`;
+      a.download = `glass-cam-${isMulti ? '10s-' : ''}${Date.now()}.${ext}`;
       a.click();
       setIsRecording(false);
+      setRecordProgress(0);
+      showBanner(isMulti ? '🎬 10秒スライドショー動画を保存しました！' : '🎬 動画を保存しました！');
     };
 
     recorder.start();
@@ -926,7 +1181,7 @@ export function App() {
       if (recorder.state !== 'inactive') {
         recorder.stop();
       }
-    }, 5000);
+    }, durationMs);
   };
 
   const isSphereMode = lensMode === 'snowdome' || lensMode === 'marble';
@@ -993,12 +1248,13 @@ export function App() {
             📸 撮影
           </TsumButton>
 
+          {/* 1枚でも複数枚（最大10枚）でも選択可能 */}
           <TsumButton
             variant="dark"
             onClick={() => albumInputRef.current?.click()}
             style={{ padding: '4px 9px', fontSize: '11px', borderRadius: '14px' }}
           >
-            🖼️ 選択
+            {photoCount > 1 ? `🖼️ ${currentPhotoIdx + 1}/${photoCount}枚` : '🖼️ 複数/選択'}
           </TsumButton>
         </div>
 
@@ -1014,6 +1270,7 @@ export function App() {
           ref={albumInputRef}
           type="file"
           accept="image/*"
+          multiple
           onChange={handleMainFileChange}
           style={{ display: 'none' }}
         />
@@ -1026,7 +1283,7 @@ export function App() {
         />
       </header>
 
-      {/* 2. 最大化されたメインプレビュー（台座タップで文字入力も開く） */}
+      {/* 2. 最大化されたメインプレビュー（指で上下ドラッグしてビー玉移動可能） */}
       <div
         style={{
           flex: 1,
@@ -1041,8 +1298,10 @@ export function App() {
           ref={canvasRef}
           width={600}
           height={750}
-          onClick={handleCanvasClick}
-          onPointerMove={handlePointerMoveOnCanvas}
+          onPointerDown={handleCanvasPointerDown}
+          onPointerMove={handleCanvasPointerMove}
+          onPointerUp={handleCanvasPointerUp}
+          onPointerCancel={handleCanvasPointerUp}
           onPointerLeave={handlePointerLeaveCanvas}
           style={{
             maxHeight: '100%',
@@ -1054,7 +1313,8 @@ export function App() {
             border: '1.5px solid #323236',
             boxShadow: '0 6px 20px rgba(0,0,0,0.5)',
             display: 'block',
-            cursor: 'pointer',
+            touchAction: 'none',
+            cursor: 'grab',
           }}
         />
       </div>
@@ -1073,6 +1333,25 @@ export function App() {
           gap: '5px',
         }}
       >
+        {/* 昼・夜自動認識や録画進行状況などのスリム通知バー */}
+        {(statusBanner || isRecording) && (
+          <div
+            style={{
+              backgroundColor: '#18181b',
+              borderRadius: '8px',
+              padding: '3px 8px',
+              fontSize: '10px',
+              color: '#FF9F1C',
+              textAlign: 'center',
+              border: '1px solid #2e2e33',
+            }}
+          >
+            {isRecording
+              ? `🔴 ${photoCount > 1 ? '10秒スライド動画' : '5秒動画'}を録画中... ${recordProgress}%`
+              : statusBanner}
+          </div>
+        )}
+
         {/* サブドロワー①：文字入力（台座プレート文字 ＆ デジタル日付） */}
         {openDrawer === 'text' && (
           <div
@@ -1107,7 +1386,6 @@ export function App() {
               </button>
             </div>
 
-            {/* スノードーム台座の刻印文字入力欄（いつでも打てる） */}
             <div style={{ display: 'flex', gap: '5px', alignItems: 'center' }}>
               <span style={{ fontSize: '10px', color: '#aeaeb2', whiteSpace: 'nowrap' }}>🏛️ 台座</span>
               <input
@@ -1130,7 +1408,6 @@ export function App() {
               />
             </div>
 
-            {/* 下部のLEDデジタル日付入力欄 */}
             <div style={{ display: 'flex', gap: '5px', alignItems: 'center' }}>
               <span style={{ fontSize: '10px', color: '#aeaeb2', whiteSpace: 'nowrap' }}>📟 日付</span>
               <input
@@ -1350,7 +1627,7 @@ export function App() {
           />
         )}
 
-        {/* 高さ固定の「ピント／広さ」＆「↕ 位置／↻ 回転」スライダーバー */}
+        {/* 高さ固定の「ピント／広さ」＆「↕ 中身位置／↻ 回転」スライダーバー */}
         <div
           style={{
             backgroundColor: '#18181b',
@@ -1418,7 +1695,7 @@ export function App() {
 
               <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
                 <span style={{ fontSize: '10px', color: '#aeaeb2', whiteSpace: 'nowrap' }}>
-                  ↕ 位置
+                  ↕ 中身
                 </span>
                 <input
                   type="range"
@@ -1463,14 +1740,14 @@ export function App() {
           </TsumButton>
         </div>
 
-        {/* シャッター・保存バー */}
-        <div style={{ display: 'grid', gridTemplateColumns: '1.35fr 1fr', gap: '6px', paddingBottom: '2px' }}>
+        {/* シャッター・保存バー（複数枚選択時は自動で10秒スライド動画ボタンに変化） */}
+        <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1.15fr', gap: '6px', paddingBottom: '2px' }}>
           <TsumButton
             variant="orange"
             onClick={handleDownloadImage}
             style={{ padding: '8px 6px', borderRadius: '16px', fontSize: '12px' }}
           >
-            {shakeNotice ? '✨ 粒子が舞っています！' : '📸 写真に保存'}
+            📸 写真に保存
           </TsumButton>
 
           <TsumButton
@@ -1479,7 +1756,11 @@ export function App() {
             onClick={handleRecordVideo}
             style={{ padding: '8px 6px', borderRadius: '16px', fontSize: '11px' }}
           >
-            {isRecording ? '🔴 録画中...' : '🎬 5秒動画'}
+            {isRecording
+              ? `🔴 録画中 ${recordProgress}%`
+              : photoCount > 1
+                ? `🎬 10秒動画(${photoCount}枚)`
+                : '🎬 5秒動画'}
           </TsumButton>
         </div>
       </div>
