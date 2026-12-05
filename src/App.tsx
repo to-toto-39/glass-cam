@@ -6,6 +6,10 @@ import {
   type BaseStyle,
   type LedColorMode,
   type Particle,
+  type SlideSpeedId,
+  type VideoDurationId,
+  SLIDE_SPEED_OPTIONS,
+  VIDEO_DURATION_OPTIONS,
   STYLE_PRESETS,
   LENS_OPTIONS,
   PARTICLE_OPTIONS,
@@ -67,13 +71,15 @@ type PhotoItem = {
   settings: PhotoSettings;
 };
 
+const MAX_PHOTOS = 30;
+
 const TWEAK_TABS: { id: TweakSubTab; label: string }[] = [
   { id: 'main', label: 'メイン' },
   { id: 'effect', label: 'エフェクト' },
   { id: 'filter', label: 'フィルター' },
 ];
 
-const SETTINGS_STORAGE_KEY = 'glass-cam-settings-v3';
+const SETTINGS_STORAGE_KEY = 'glass-cam-settings-v4';
 
 type SavedSettings = {
   activePresetId: string;
@@ -91,6 +97,8 @@ type SavedSettings = {
   ledColor: LedColorMode;
   showStamp: boolean;
   plateText: string;
+  slideSpeedId: SlideSpeedId;
+  videoDurationId: VideoDurationId;
 };
 
 function loadInitialSettings(): SavedSettings {
@@ -110,6 +118,8 @@ function loadInitialSettings(): SavedSettings {
     ledColor: 'cream',
     showStamp: true,
     plateText: 'TOKYO 2026',
+    slideSpeedId: '0.3', // 初期からテンポよく切り替わる0.3秒に設定
+    videoDurationId: '5',
   };
 
   try {
@@ -189,13 +199,20 @@ export function App() {
   const [ledColor, setLedColor] = useState<LedColorMode>(initial.ledColor);
   const [showStamp, setShowStamp] = useState<boolean>(initial.showStamp);
 
-  const [openDrawer, setOpenDrawer] = useState<'none' | 'text' | 'tweak'>('none');
+  // 動画の切り替え速度＆録画秒数設定
+  const [slideSpeedId, setSlideSpeedId] = useState<SlideSpeedId>(initial.slideSpeedId);
+  const [videoDurationId, setVideoDurationId] = useState<VideoDurationId>(initial.videoDurationId);
+  const [isPreviewPlaying, setIsPreviewPlaying] = useState<boolean>(false);
+
+  const [openDrawer, setOpenDrawer] = useState<'none' | 'text' | 'video' | 'tweak'>('none');
   const [tweakTab, setTweakTab] = useState<TweakSubTab>('main');
 
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [isRecording, setIsRecording] = useState<boolean>(false);
   const [recordProgress, setRecordProgress] = useState<number>(0);
   const [savedPreviewUrl, setSavedPreviewUrl] = useState<string | null>(null);
+  const [savedVideoUrl, setSavedVideoUrl] = useState<string | null>(null);
+  const savedVideoFileRef = useRef<File | null>(null);
 
   const [photoCount, setPhotoCount] = useState<number>(1);
   const [currentPhotoIdx, setCurrentPhotoIdx] = useState<number>(0);
@@ -215,6 +232,9 @@ export function App() {
   const fadeStartTimeRef = useRef<number>(0);
   const isLoadingItemSettingsRef = useRef<boolean>(false);
 
+  // 切り替え速度に応じたフェード時間（ms）をRefで共有
+  const fadeDurationMsRef = useRef<number>(135);
+
   const customBgImageRef = useRef<HTMLImageElement | HTMLCanvasElement | null>(null);
   const hasCustomBgRef = useRef<boolean>(false);
   const baseCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -233,6 +253,20 @@ export function App() {
     startMarbleY: number;
     moved: boolean;
   }>({ active: false, startClientY: 0, startMarbleY: initial.marbleCenterY, moved: false });
+
+  const currentSpeedSec =
+    SLIDE_SPEED_OPTIONS.find((opt) => opt.id === slideSpeedId)?.sec ?? 0.3;
+
+  // 速度に応じてフェード時間を自動調整（0.15秒の爆速時は約65msでパシッと切り替わる）
+  useEffect(() => {
+    fadeDurationMsRef.current = Math.min(450, Math.max(40, currentSpeedSec * 1000 * 0.45));
+  }, [currentSpeedSec]);
+
+  // 実際の録画秒数を算出
+  const computedDurationSec =
+    videoDurationId === 'auto'
+      ? Math.max(2, Math.min(30, Math.round(Math.max(1, photoCount) * currentSpeedSec * 10) / 10))
+      : Number(videoDurationId);
 
   const showBanner = useCallback((msg: string, duration = 2600) => {
     setStatusBanner(msg);
@@ -287,6 +321,8 @@ export function App() {
         ledColor,
         showStamp,
         plateText,
+        slideSpeedId,
+        videoDurationId,
       };
       localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(toSave));
     } catch {
@@ -311,6 +347,8 @@ export function App() {
     plateText,
     ledColor,
     showStamp,
+    slideSpeedId,
+    videoDurationId,
   ]);
 
   useEffect(() => {
@@ -403,7 +441,7 @@ export function App() {
     soundEngine.playGlassShake(0.95);
   };
 
-  const toggleDrawer = (target: 'text' | 'tweak') => {
+  const toggleDrawer = (target: 'text' | 'video' | 'tweak') => {
     triggerHaptic(true);
     setOpenDrawer((prev) => (prev === target ? 'none' : target));
   };
@@ -457,10 +495,10 @@ export function App() {
         source: img,
         isNight,
         colors: extractColorsFromSource(img),
-        sphereNormal: renderWorldInsideSphere(img, bg, 500, false, settings.lensOffsetY),
-        sphereInvert: renderWorldInsideSphere(img, bg, 500, true, settings.lensOffsetY),
+        sphereNormal: renderWorldInsideSphere(img, bg, 480, false, settings.lensOffsetY),
+        sphereInvert: renderWorldInsideSphere(img, bg, 480, true, settings.lensOffsetY),
         insideDome: renderInsideDomeWorld(img, 600, 750, settings.lensOffsetY),
-        planet: renderTinyPlanet(img, 520),
+        planet: renderTinyPlanet(img, 500),
         settings,
       };
     },
@@ -473,6 +511,7 @@ export function App() {
       photoItemsRef.current = items;
       currentIdxRef.current = 0;
       prevIdxRef.current = null;
+      setIsPreviewPlaying(false);
       setPhotoCount(items.length);
       setCurrentPhotoIdx(0);
 
@@ -483,7 +522,7 @@ export function App() {
 
       if (showNotice) {
         if (items.length > 1) {
-          showBanner(`👈 左右タップで1枚ずつ切替・編集（${items.length}枚） 👉`, 3200);
+          showBanner(`👈 左右タップで1枚ずつ編集 / 🎬動画で速さ設定（${items.length}枚） 👉`, 3400);
         } else {
           showBanner(
             first.isNight ? '🌙 夜景を認識 → 思い出ドームに設定' : '☀️ 昼の景色を認識 → クリア玉に設定',
@@ -524,13 +563,23 @@ export function App() {
     [initParticles, syncStatesFromSettings]
   );
 
+  // テストプレビュー再生ループ（ユーザーが選んだ速さで連続切替を確認）
+  useEffect(() => {
+    if (!isPreviewPlaying || photoCount <= 1 || isRecording) return;
+    const intervalMs = Math.max(120, Math.round(currentSpeedSec * 1000));
+    const timer = setInterval(() => {
+      switchToPhotoIndex(currentIdxRef.current + 1, false);
+    }, intervalMs);
+    return () => clearInterval(timer);
+  }, [isPreviewPlaying, photoCount, isRecording, currentSpeedSec, switchToPhotoIndex]);
+
   useEffect(() => {
     const item = photoItemsRef.current[currentIdxRef.current];
     if (!item) return;
     const customBg = hasCustomBgRef.current ? customBgImageRef.current : null;
     const bg = customBg || item.source;
-    item.sphereNormal = renderWorldInsideSphere(item.source, bg, 500, false, lensOffsetY);
-    item.sphereInvert = renderWorldInsideSphere(item.source, bg, 500, true, lensOffsetY);
+    item.sphereNormal = renderWorldInsideSphere(item.source, bg, 480, false, lensOffsetY);
+    item.sphereInvert = renderWorldInsideSphere(item.source, bg, 480, true, lensOffsetY);
     item.insideDome = renderInsideDomeWorld(item.source, 600, 750, lensOffsetY);
   }, [lensOffsetY]);
 
@@ -615,6 +664,10 @@ export function App() {
     if (wasMoved) {
       triggerHaptic(false);
       return;
+    }
+
+    if (isPreviewPlaying) {
+      setIsPreviewPlaying(false);
     }
 
     const rect = e.currentTarget.getBoundingClientRect();
@@ -725,11 +778,16 @@ export function App() {
     }
   }, [attachMotionListeners]);
 
+  // 最大30枚まで一括読み込み対応
   const handleMainFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const fileList = e.target.files;
     if (!fileList || fileList.length === 0) return;
 
-    const files = Array.from(fileList).slice(0, 10);
+    const files = Array.from(fileList).slice(0, MAX_PHOTOS);
+    if (files.length > 5) {
+      showBanner(`⏳ ${files.length}枚の写真を読み込み中...`, 3000);
+    }
+
     const customBg = hasCustomBgRef.current ? customBgImageRef.current : null;
 
     const loadedItems = await Promise.all(
@@ -1128,9 +1186,10 @@ export function App() {
       const ty = smoothTiltRef.current.y;
 
       let fadeAlpha = 1;
+      const fadeDur = fadeDurationMsRef.current;
       if (prevIdxRef.current !== null && items[prevIdxRef.current]) {
         const elapsed = performance.now() - fadeStartTimeRef.current;
-        fadeAlpha = Math.min(1, elapsed / 600);
+        fadeAlpha = Math.min(1, elapsed / fadeDur);
         drawConfiguredPhotoFrame(ctx, items[prevIdxRef.current], 1, tx, ty, false);
         if (fadeAlpha >= 1) {
           prevIdxRef.current = null;
@@ -1159,6 +1218,37 @@ export function App() {
     link.click();
   };
 
+  const handleShareSavedVideo = async () => {
+    const file = savedVideoFileRef.current;
+    if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({
+          files: [file],
+          title: 'Glass Cam Movie',
+        });
+        return;
+      } catch {
+        return;
+      }
+    }
+
+    if (savedVideoUrl && file) {
+      const a = document.createElement('a');
+      a.href = savedVideoUrl;
+      a.download = file.name;
+      a.click();
+    }
+  };
+
+  const closeVideoModal = () => {
+    if (savedVideoUrl) {
+      URL.revokeObjectURL(savedVideoUrl);
+    }
+    setSavedVideoUrl(null);
+    savedVideoFileRef.current = null;
+  };
+
+  // ユーザーが指定した「速さ（0.15s〜1.2s）」と「秒数（3s〜15s / 1周分）」で録画
   const handleRecordVideo = () => {
     const canvas = canvasRef.current;
     if (!canvas || isRecording) return;
@@ -1170,8 +1260,10 @@ export function App() {
 
     const totalItems = photoItemsRef.current.length;
     const isMulti = totalItems > 1;
-    const durationMs = isMulti ? 10000 : 5000;
+    const durationMs = Math.round(computedDurationSec * 1000);
+    const intervalMs = Math.max(100, Math.round(currentSpeedSec * 1000));
 
+    setIsPreviewPlaying(false);
     setIsRecording(true);
     setRecordProgress(0);
 
@@ -1185,51 +1277,58 @@ export function App() {
     triggerShakeEffect(1.2);
 
     const stream = canvas.captureStream(30);
-    const mimeType = MediaRecorder.isTypeSupported('video/mp4')
-      ? 'video/mp4'
-      : MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
-        ? 'video/webm;codecs=vp9'
-        : 'video/webm';
+    const mimeCandidates = [
+      'video/mp4;codecs=avc1',
+      'video/mp4',
+      'video/webm;codecs=vp9',
+      'video/webm',
+    ];
+    const supportedType = mimeCandidates.find((type) => MediaRecorder.isTypeSupported(type)) || '';
 
-    const recorder = new MediaRecorder(stream, { mimeType });
+    const recorder = supportedType
+      ? new MediaRecorder(stream, { mimeType: supportedType })
+      : new MediaRecorder(stream);
+
     const chunks: BlobPart[] = [];
 
     recorder.ondataavailable = (e) => {
-      if (e.data.size > 0) chunks.push(e.data);
+      if (e.data && e.data.size > 0) chunks.push(e.data);
     };
 
     const startTime = performance.now();
-    let stepIndex = 0;
-    const intervalPerPhoto = isMulti ? durationMs / totalItems : durationMs;
+    let stepCount = 0;
 
     const progressTimer = setInterval(() => {
       const elapsed = performance.now() - startTime;
       setRecordProgress(Math.min(100, Math.round((elapsed / durationMs) * 100)));
 
       if (isMulti) {
-        const expectedStep = Math.min(totalItems - 1, Math.floor(elapsed / intervalPerPhoto));
-        if (expectedStep > stepIndex) {
-          stepIndex = expectedStep;
-          switchToPhotoIndex(stepIndex, false);
+        const expectedStep = Math.floor(elapsed / intervalMs);
+        if (expectedStep > stepCount) {
+          stepCount = expectedStep;
+          switchToPhotoIndex(stepCount % totalItems, false);
         }
       }
-    }, 100);
+    }, 40);
 
     recorder.onstop = () => {
       clearInterval(progressTimer);
-      const blob = new Blob(chunks, { type: mimeType });
+      const actualMime = recorder.mimeType || supportedType || 'video/mp4';
+      const isMp4 = actualMime.includes('mp4');
+      const ext = isMp4 ? 'mp4' : 'webm';
+      const fileName = `glass-cam-${computedDurationSec}s-${Date.now()}.${ext}`;
+
+      const blob = new Blob(chunks, { type: actualMime });
+      const file = new File([blob], fileName, { type: actualMime });
       const url = URL.createObjectURL(blob);
-      const ext = mimeType.includes('mp4') ? 'mp4' : 'webm';
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `glass-cam-${isMulti ? '10s-' : ''}${Date.now()}.${ext}`;
-      a.click();
+
+      savedVideoFileRef.current = file;
+      setSavedVideoUrl(url);
       setIsRecording(false);
       setRecordProgress(0);
-      showBanner(isMulti ? '🎬 10秒スライドショー動画を保存しました！' : '🎬 動画を保存しました！');
     };
 
-    recorder.start();
+    recorder.start(200);
     setTimeout(() => {
       if (recorder.state !== 'inactive') {
         recorder.stop();
@@ -1318,7 +1417,7 @@ export function App() {
             onClick={() => albumInputRef.current?.click()}
             style={{ padding: '4px 8px', fontSize: '11px', borderRadius: '14px', whiteSpace: 'nowrap' }}
           >
-            {photoCount > 1 ? `🖼️ ${currentPhotoIdx + 1}/${photoCount}枚目` : '🖼️ 複数/選択'}
+            {photoCount > 1 ? `🖼️ ${currentPhotoIdx + 1}/${photoCount}枚` : '🖼️ 複数/選択'}
           </TsumButton>
         </div>
 
@@ -1347,31 +1446,43 @@ export function App() {
         />
       </header>
 
-      {/* 複数枚選択中のみ表示されるストーリーズ風インジケーター */}
+      {/* 複数枚選択中のみ表示されるストーリーズ風インジケーター（最大30枚対応） */}
       {photoCount > 1 && (
-        <div style={{ width: '100%', display: 'flex', gap: '4px', padding: '0 2px', flexShrink: 0 }}>
+        <div
+          style={{
+            width: '100%',
+            display: 'flex',
+            gap: photoCount > 15 ? '2px' : '4px',
+            padding: '0 2px',
+            flexShrink: 0,
+          }}
+        >
           {Array.from({ length: photoCount }).map((_, idx) => (
             <button
               key={idx}
               type="button"
-              onClick={() => switchToPhotoIndex(idx, true)}
+              onClick={() => {
+                setIsPreviewPlaying(false);
+                switchToPhotoIndex(idx, true);
+              }}
               aria-label={`${idx + 1}枚目に切り替え`}
               style={{
                 flex: 1,
+                minWidth: 0,
                 height: '4px',
                 borderRadius: '2px',
                 border: 'none',
                 padding: 0,
                 cursor: 'pointer',
                 backgroundColor: idx === currentPhotoIdx ? '#FF9F1C' : '#3a3a3f',
-                transition: 'background-color 0.2s ease',
+                transition: 'background-color 0.15s ease',
               }}
             />
           ))}
         </div>
       )}
 
-      {/* 2. 最大化されたメインプレビュー（1画面内に確実に収める） */}
+      {/* 2. 最大化されたメインプレビュー */}
       <div
         style={{
           flex: '1 1 0%',
@@ -1441,7 +1552,7 @@ export function App() {
             }}
           >
             {isRecording
-              ? `🔴 ${photoCount > 1 ? '10秒スライド動画' : '5秒動画'}を録画中... ${recordProgress}%`
+              ? `🔴 ${computedDurationSec}秒動画を録画中... ${recordProgress}%`
               : statusBanner}
           </div>
         )}
@@ -1544,7 +1655,80 @@ export function App() {
           </div>
         )}
 
-        {/* サブドロワー②：こだわり調整 */}
+        {/* サブドロワー②：動画設定（速さ ＆ 秒数 ＆ テスト再生） */}
+        {openDrawer === 'video' && (
+          <div
+            style={{
+              backgroundColor: '#18181b',
+              borderRadius: '10px',
+              padding: '6px 7px',
+              border: '1px solid #2e2e33',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '5px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <span style={{ fontSize: '10px', color: '#FF9F1C' }}>
+                🎬 動画の速さ・秒数（最大{MAX_PHOTOS}枚対応）
+              </span>
+              <button
+                type="button"
+                onClick={() => setOpenDrawer('none')}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: '#8e8e93',
+                  fontSize: '10px',
+                  fontFamily: '"DotGothic16", sans-serif',
+                  cursor: 'pointer',
+                  padding: '0 4px',
+                }}
+              >
+                ▼ 閉じる
+              </button>
+            </div>
+
+            {/* 1. 切り替えの速さ（0.15秒爆速〜1.2秒） */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+              <span style={{ fontSize: '9px', color: '#aeaeb2' }}>⚡ 写真が切り替わる速さ</span>
+              <SlideOptionGroup
+                items={SLIDE_SPEED_OPTIONS.map((opt) => ({ id: opt.id, label: opt.label }))}
+                value={slideSpeedId}
+                onChange={setSlideSpeedId}
+                columns={4}
+                compact
+              />
+            </div>
+
+            {/* 2. 録画する秒数 */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+              <span style={{ fontSize: '9px', color: '#aeaeb2' }}>
+                ⏱️ 動画の長さ（現在：{computedDurationSec}秒）
+              </span>
+              <SlideOptionGroup
+                items={VIDEO_DURATION_OPTIONS.map((opt) => ({ id: opt.id, label: opt.label }))}
+                value={videoDurationId}
+                onChange={setVideoDurationId}
+                columns={5}
+                compact
+              />
+            </div>
+
+            {/* 3. 複数枚選択時はその場で速さをテスト再生できるボタン */}
+            {photoCount > 1 && (
+              <TsumButton
+                variant={isPreviewPlaying ? 'orange' : 'dark'}
+                onClick={() => setIsPreviewPlaying(!isPreviewPlaying)}
+                style={{ width: '100%', padding: '5px 4px', fontSize: '10px', borderRadius: '9px' }}
+              >
+                {isPreviewPlaying ? '⏸️ プレビュー再生を止める' : `▶️ この速さ（${currentSpeedSec}秒）でプレビュー再生`}
+              </TsumButton>
+            )}
+          </div>
+        )}
+
+        {/* サブドロワー③：こだわり調整 */}
         {openDrawer === 'tweak' ? (
           <div
             style={{
@@ -1806,11 +1990,11 @@ export function App() {
           )}
         </div>
 
-        {/* サブ機能バー */}
+        {/* サブ機能バー（4等分で横幅ぴったり収まり） */}
         <div
           style={{
             display: 'grid',
-            gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.15fr)',
+            gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
             gap: '4px',
             paddingBottom: '2px',
           }}
@@ -1830,7 +2014,16 @@ export function App() {
             onClick={() => toggleDrawer('text')}
             style={{ padding: '5px 2px', borderRadius: '10px', fontSize: '10px' }}
           >
-            ✍️ 文字 {openDrawer === 'text' ? '▼' : ''}
+            ✍️ 文字{openDrawer === 'text' ? '▼' : ''}
+          </TsumButton>
+
+          <TsumButton
+            variant="dark"
+            selected={openDrawer === 'video'}
+            onClick={() => toggleDrawer('video')}
+            style={{ padding: '5px 2px', borderRadius: '10px', fontSize: '10px' }}
+          >
+            ⚡ 速さ・秒{openDrawer === 'video' ? '▼' : ''}
           </TsumButton>
 
           <TsumButton
@@ -1839,7 +2032,7 @@ export function App() {
             onClick={() => toggleDrawer('tweak')}
             style={{ padding: '5px 2px', borderRadius: '10px', fontSize: '10px' }}
           >
-            🎛️ こだわり {openDrawer === 'tweak' ? '▼' : ''}
+            🎛️ こだわり{openDrawer === 'tweak' ? '▼' : ''}
           </TsumButton>
         </div>
 
@@ -1847,7 +2040,7 @@ export function App() {
         <div
           style={{
             display: 'grid',
-            gridTemplateColumns: 'minmax(0, 1.2fr) minmax(0, 1.15fr)',
+            gridTemplateColumns: 'minmax(0, 1.15fr) minmax(0, 1.25fr)',
             gap: '5px',
             paddingBottom: '2px',
           }}
@@ -1869,13 +2062,13 @@ export function App() {
             {isRecording
               ? `🔴 録画中 ${recordProgress}%`
               : photoCount > 1
-                ? `🎬 10秒動画(${photoCount}枚)`
-                : '🎬 5秒動画'}
+                ? `🎬 ${computedDurationSec}秒録画(${currentSpeedSec}s切替)`
+                : `🎬 ${computedDurationSec}秒録画`}
           </TsumButton>
         </div>
       </div>
 
-      {/* 保存完了モーダル */}
+      {/* 写真保存完了モーダル */}
       {savedPreviewUrl && (
         <div
           onClick={() => setSavedPreviewUrl(null)}
@@ -1904,10 +2097,10 @@ export function App() {
             }}
           >
             <p style={{ margin: '0 0 8px', fontSize: '13px', color: '#FFFCE6' }}>
-              ダウンロード完了！
+              写真を作成しました！
               <br />
               <span style={{ fontSize: '11px', color: '#aeaeb2' }}>
-                （iPhoneの場合は画像を長押し →「写真に保存」でも保存できます）
+                （スマホの場合は画像を長押し →「写真に保存」でカメラロールに入ります）
               </span>
             </p>
             <img
@@ -1922,6 +2115,82 @@ export function App() {
             >
               閉じる
             </TsumButton>
+          </div>
+        </div>
+      )}
+
+      {/* 動画録画完了モーダル */}
+      {savedVideoUrl && (
+        <div
+          onClick={closeVideoModal}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(0,0,0,0.84)',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '18px',
+            zIndex: 50,
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              backgroundColor: '#2c2c2e',
+              padding: '14px',
+              borderRadius: '16px',
+              maxWidth: '330px',
+              width: '100%',
+              textAlign: 'center',
+              border: '1px solid #48484a',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '10px',
+            }}
+          >
+            <p style={{ margin: 0, fontSize: '13px', color: '#FFFCE6' }}>
+              動画が完成しました！
+              <br />
+              <span style={{ fontSize: '11px', color: '#aeaeb2' }}>
+                下のボタンを押して「ビデオを保存」を選ぶと写真フォルダに入ります
+              </span>
+            </p>
+
+            <video
+              src={savedVideoUrl}
+              controls
+              autoPlay
+              loop
+              muted
+              playsInline
+              style={{
+                width: '100%',
+                maxHeight: '52dvh',
+                borderRadius: '10px',
+                backgroundColor: '#000',
+                display: 'block',
+              }}
+            />
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1.5fr 1fr', gap: '8px', paddingBottom: '2px' }}>
+              <TsumButton
+                variant="orange"
+                onClick={handleShareSavedVideo}
+                style={{ width: '100%', padding: '10px 6px', borderRadius: '14px', fontSize: '13px' }}
+              >
+                📲 写真フォルダに保存
+              </TsumButton>
+
+              <TsumButton
+                variant="dark"
+                onClick={closeVideoModal}
+                style={{ width: '100%', padding: '10px 6px', borderRadius: '14px', fontSize: '13px' }}
+              >
+                閉じる
+              </TsumButton>
+            </div>
           </div>
         </div>
       )}

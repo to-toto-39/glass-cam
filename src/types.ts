@@ -31,7 +31,27 @@ export type StylePreset = {
   lightIntensity: number;
 };
 
-// 1タップで完成形になる6つのプリセットスタイル
+// 動画の切り替え速度（秒）
+export type SlideSpeedId = '0.15' | '0.3' | '0.6' | '1.2';
+
+export const SLIDE_SPEED_OPTIONS: { id: SlideSpeedId; label: string; sec: number }[] = [
+  { id: '0.15', label: '⚡0.15秒', sec: 0.15 },
+  { id: '0.3', label: '🔥0.3秒', sec: 0.3 },
+  { id: '0.6', label: '✨0.6秒', sec: 0.6 },
+  { id: '1.2', label: '🌙1.2秒', sec: 1.2 },
+];
+
+// 動画の録画秒数（'auto' は選んだ枚数×速度で1周分）
+export type VideoDurationId = '3' | '5' | '10' | '15' | 'auto';
+
+export const VIDEO_DURATION_OPTIONS: { id: VideoDurationId; label: string }[] = [
+  { id: '3', label: '3秒' },
+  { id: '5', label: '5秒' },
+  { id: '10', label: '10秒' },
+  { id: '15', label: '15秒' },
+  { id: 'auto', label: '1周分' },
+];
+
 export const STYLE_PRESETS: StylePreset[] = [
   {
     id: 'clear_marble',
