@@ -198,7 +198,6 @@ export function SlideOptionGroup<T extends string>({
             slideId={item.id}
             selected={selected}
             pressedOverride={isFingerOver}
-            onClick={() => onChange(item.id)}
             style={{
               padding: compact ? '7px 3px' : '9px 3px',
               borderRadius: compact ? '11px' : '14px',

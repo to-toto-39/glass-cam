@@ -367,7 +367,7 @@ export function drawBlurredPhotoBackdrop(
 }
 
 // ==========================================
-// 3. 本物のビー玉・球体レンズの強い球面屈折レンダリング（上下位置オフセット対応）
+// 3. 実写光学ガラス球レンダリング（ライトラップ境界融合＋自然屈折）
 // ==========================================
 
 export function renderWorldInsideSphere(
@@ -375,7 +375,7 @@ export function renderWorldInsideSphere(
   bgSource: HTMLImageElement | HTMLCanvasElement,
   size: number,
   invert: boolean,
-  offsetY = 0.12
+  offsetY = 0.14
 ): HTMLCanvasElement {
   const out = document.createElement('canvas');
   out.width = size;
@@ -414,44 +414,48 @@ export function renderWorldInsideSphere(
         const scale = r === 0 ? 0 : (distortedR / r) * 0.94;
         const dir = invert ? -1 : 1;
 
-        // offsetY 分だけレンズ内の写真を下方向へシフト（反転時は逆向きに補正）
         const shiftedNy = ny - offsetY * dir;
 
         const u = Math.min(size - 1, Math.max(0, Math.round((nx * scale * dir * 0.5 + 0.5) * (size - 1))));
         const v = Math.min(size - 1, Math.max(0, Math.round((shiftedNy * scale * dir * 0.5 + 0.5) * (size - 1))));
         const sIdx = (v * size + u) * 4;
 
-        const edgeShift = Math.round(Math.pow(r, 2.4) * 5.2);
+        // ガラス外周のわずかな色収差
+        const edgeShift = Math.round(Math.pow(r, 2.5) * 4.5);
         const uRed = Math.min(size - 1, u + edgeShift);
         const uBlue = Math.max(0, u - edgeShift);
         const rIdx = (v * size + uRed) * 4;
         const bIdx = (v * size + uBlue) * 4;
 
-        const boost = (val: number) => Math.min(255, Math.max(0, (val - 122) * 1.12 + 128));
-        let mr = boost(mainPixels[rIdx]);
-        let mg = boost(mainPixels[sIdx + 1]);
-        let mb = boost(mainPixels[bIdx + 2]);
+        // コントラストを過剰に上げず、実写写真らしい自然な階調を保つ
+        const naturalTone = (val: number) => Math.min(255, Math.max(0, (val - 125) * 1.05 + 127));
+        let mr = naturalTone(mainPixels[rIdx]);
+        let mg = naturalTone(mainPixels[sIdx + 1]);
+        let mb = naturalTone(mainPixels[bIdx + 2]);
 
-        if (r > 0.83) {
-          const rimT = Math.min(1, (r - 0.83) / 0.17);
-          const glassShadow = Math.sin(rimT * Math.PI) * 0.14;
-          const bgRefractBlend = Math.pow(rimT, 1.8) * 0.68;
+        // 外周80%〜100%：背景の光がガラスの縁に屈折・回り込み（ライトラップ）して境界のイラスト感を消す
+        if (r > 0.8) {
+          const rimT = Math.min(1, (r - 0.8) / 0.2);
+          const glassShadow = Math.sin(rimT * Math.PI) * 0.1;
+          const bgRefractBlend = Math.pow(rimT, 1.55) * 0.82;
 
-          const bgScale = (1.15 - rimT * 0.6) * -0.88;
+          // 背後の景色がガラスの厚みで逆向き・圧縮されて透過する
+          const bgScale = (1.12 - rimT * 0.62) * -0.9;
           const bu = Math.min(size - 1, Math.max(0, Math.round((nx * bgScale * 0.5 + 0.5) * (size - 1))));
           const bv = Math.min(size - 1, Math.max(0, Math.round((ny * bgScale * 0.5 + 0.5) * (size - 1))));
           const bgIdx = (bv * size + bu) * 4;
 
-          const tintR = Math.min(255, bgPixels[bgIdx] * 0.98 + 10);
-          const tintG = Math.min(255, bgPixels[bgIdx + 1] * 1.03 + 12);
-          const tintB = Math.min(255, bgPixels[bgIdx + 2] * 1.06 + 15);
+          const tintR = Math.min(255, bgPixels[bgIdx] * 0.99 + 6);
+          const tintG = Math.min(255, bgPixels[bgIdx + 1] * 1.02 + 8);
+          const tintB = Math.min(255, bgPixels[bgIdx + 2] * 1.04 + 10);
 
           mr = (mr * (1 - bgRefractBlend) + tintR * bgRefractBlend) * (1 - glassShadow);
           mg = (mg * (1 - bgRefractBlend) + tintG * bgRefractBlend) * (1 - glassShadow);
           mb = (mb * (1 - bgRefractBlend) + tintB * bgRefractBlend) * (1 - glassShadow);
         }
 
-        const edgeAlpha = r > 0.988 ? Math.max(0, 1 - (r - 0.988) / 0.012) : 1;
+        // 最外周3pxを背景のボケにふわっと溶け込ませる（パキッとした切り抜き輪郭を消す）
+        const edgeAlpha = r > 0.975 ? Math.max(0, 1 - (r - 0.975) / 0.025) : 1;
 
         dPixels[idx] = Math.round(mr);
         dPixels[idx + 1] = Math.round(mg);
@@ -467,6 +471,9 @@ export function renderWorldInsideSphere(
   return out;
 }
 
+/**
+ * 幾何学的な「円弧線」を廃止し、実写のガラス球に映り込む有機的な空・光の滲みだけを描画する光学レイヤー
+ */
 export function drawParallaxCrystalLayer(
   ctx: CanvasRenderingContext2D,
   cx: number,
@@ -478,165 +485,430 @@ export function drawParallaxCrystalLayer(
 ) {
   ctx.save();
   ctx.beginPath();
-  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.arc(cx, cy, r * 0.99, 0, Math.PI * 2);
   ctx.clip();
 
-  const lightX = cx - r * 0.15 + tiltX * 28;
-  const lightY = cy - r * 0.18 + tiltY * 28;
-  const innerShade = ctx.createRadialGradient(lightX, lightY, r * 0.42, cx, cy, r);
+  // 1. 球体の自然な陰影（ベクター的な黒縁ではなく、ごく薄い透明感の陰影）
+  const lightX = cx - r * 0.16 + tiltX * 26;
+  const lightY = cy - r * 0.2 + tiltY * 26;
+  const innerShade = ctx.createRadialGradient(lightX, lightY, r * 0.45, cx, cy, r);
   innerShade.addColorStop(0, 'rgba(255, 255, 255, 0)');
-  innerShade.addColorStop(0.78, 'rgba(15, 25, 40, 0.04)');
-  innerShade.addColorStop(0.92, 'rgba(12, 22, 38, 0.18)');
-  innerShade.addColorStop(0.98, 'rgba(235, 250, 255, 0.36)');
-  innerShade.addColorStop(1, 'rgba(255, 255, 255, 0.28)');
+  innerShade.addColorStop(0.82, 'rgba(12, 20, 32, 0.03)');
+  innerShade.addColorStop(0.95, 'rgba(10, 18, 30, 0.12)');
+  innerShade.addColorStop(1, 'rgba(255, 255, 255, 0.15)');
   ctx.fillStyle = innerShade;
   ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
 
+  // 2. スノードーム特有の「厚底ガラスの水溜まり屈折」
   if (isSnowdome) {
     ctx.save();
-    const thickBottom = ctx.createRadialGradient(cx, cy + r * 0.92, r * 0.1, cx, cy + r * 0.85, r * 0.65);
-    thickBottom.addColorStop(0, 'rgba(235, 250, 255, 0.48)');
-    thickBottom.addColorStop(0.55, 'rgba(180, 220, 240, 0.16)');
+    ctx.globalCompositeOperation = 'screen';
+    const thickBottom = ctx.createRadialGradient(cx, cy + r * 0.92, r * 0.08, cx, cy + r * 0.86, r * 0.62);
+    thickBottom.addColorStop(0, 'rgba(235, 248, 255, 0.36)');
+    thickBottom.addColorStop(0.6, 'rgba(190, 225, 245, 0.12)');
     thickBottom.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = thickBottom;
     ctx.beginPath();
-    ctx.ellipse(cx, cy + r * 0.86, r * 0.68, r * 0.24, 0, 0, Math.PI * 2);
+    ctx.ellipse(cx, cy + r * 0.86, r * 0.65, r * 0.22, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
   }
 
-  const specAngleShift = tiltX * 0.24 + tiltY * 0.12;
-  const specOx = tiltX * 24;
-  const specOy = tiltY * 24;
+  // 3. 実写ガラス玉特有の「空の柔らかな映り込み」（コンパスで描いた円弧線を廃止し、ぼかした光源グラデにする）
+  const specOx = tiltX * 26;
+  const specOy = tiltY * 26;
 
   ctx.save();
   ctx.globalCompositeOperation = 'screen';
-  ctx.fillStyle = 'rgba(255, 252, 245, 0.26)';
-  ctx.beginPath();
-  ctx.arc(cx + specOx, cy + specOy, r * 0.78, Math.PI * 1.13 + specAngleShift, Math.PI * 1.48 + specAngleShift);
-  ctx.arc(cx + specOx, cy + specOy, r * 0.64, Math.PI * 1.48 + specAngleShift, Math.PI * 1.13 + specAngleShift, true);
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
 
-  ctx.save();
-  ctx.globalCompositeOperation = 'screen';
-  const coreSpec = ctx.createLinearGradient(
-    cx - r * 0.65 + specOx,
-    cy - r * 0.65 + specOy,
-    cx - r * 0.1 + specOx,
-    cy - r * 0.35 + specOy
+  // 左上の柔らかな空・太陽の照り返し（楕円グラデーションで自然に消える）
+  const skyReflect = ctx.createRadialGradient(
+    cx - r * 0.38 + specOx,
+    cy - r * 0.42 + specOy,
+    4,
+    cx - r * 0.32 + specOx,
+    cy - r * 0.36 + specOy,
+    r * 0.44
   );
-  coreSpec.addColorStop(0, 'rgba(255, 255, 255, 0.72)');
-  coreSpec.addColorStop(0.65, 'rgba(255, 255, 255, 0.26)');
-  coreSpec.addColorStop(1, 'rgba(255, 255, 255, 0)');
-  ctx.fillStyle = coreSpec;
+  skyReflect.addColorStop(0, 'rgba(255, 253, 245, 0.48)');
+  skyReflect.addColorStop(0.35, 'rgba(255, 250, 240, 0.18)');
+  skyReflect.addColorStop(0.75, 'rgba(230, 245, 255, 0.05)');
+  skyReflect.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = skyReflect;
   ctx.beginPath();
-  ctx.arc(cx + specOx, cy + specOy, r * 0.84, Math.PI * 1.14 + specAngleShift, Math.PI * 1.43 + specAngleShift);
-  ctx.arc(cx + specOx, cy + specOy, r * 0.8, Math.PI * 1.43 + specAngleShift, Math.PI * 1.14 + specAngleShift, true);
-  ctx.closePath();
+  ctx.ellipse(cx - r * 0.34 + specOx, cy - r * 0.38 + specOy, r * 0.42, r * 0.24, -0.68, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.32)';
+  // 光源の小さな核（滲みのあるスポット反射）
+  const sunSpot = ctx.createRadialGradient(
+    cx - r * 0.44 + specOx * 1.1,
+    cy - r * 0.46 + specOy * 1.1,
+    1,
+    cx - r * 0.44 + specOx * 1.1,
+    cy - r * 0.46 + specOy * 1.1,
+    r * 0.12
+  );
+  sunSpot.addColorStop(0, 'rgba(255, 255, 255, 0.65)');
+  sunSpot.addColorStop(0.45, 'rgba(255, 252, 240, 0.22)');
+  sunSpot.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = sunSpot;
   ctx.beginPath();
-  ctx.ellipse(cx - r * 0.68 + specOx * 0.8, cy + r * 0.22 + specOy * 0.8, r * 0.022, r * 0.08, -0.28, 0, Math.PI * 2);
+  ctx.arc(cx - r * 0.44 + specOx * 1.1, cy - r * 0.46 + specOy * 1.1, r * 0.12, 0, Math.PI * 2);
   ctx.fill();
-  ctx.restore();
 
-  ctx.save();
-  ctx.globalCompositeOperation = 'screen';
-  const cX = cx + r * 0.06 - tiltX * 26;
-  const cY = cy + r * 0.76 - tiltY * 14;
-  const innerCaustic = ctx.createRadialGradient(cX, cY, 4, cX, cY, r * 0.52);
-  innerCaustic.addColorStop(0, 'rgba(255, 252, 230, 0.52)');
-  innerCaustic.addColorStop(0.5, 'rgba(210, 240, 255, 0.2)');
+  // 4. 底面の内部集光（コースティクス：ガラスを通過した光が下に溜まる現象）
+  const cX = cx + r * 0.05 - tiltX * 26;
+  const cY = cy + r * 0.78 - tiltY * 14;
+  const innerCaustic = ctx.createRadialGradient(cX, cY, 4, cX, cY, r * 0.48);
+  innerCaustic.addColorStop(0, 'rgba(255, 252, 232, 0.42)');
+  innerCaustic.addColorStop(0.55, 'rgba(215, 240, 255, 0.14)');
   innerCaustic.addColorStop(1, 'rgba(0, 0, 0, 0)');
   ctx.fillStyle = innerCaustic;
   ctx.beginPath();
-  ctx.ellipse(cX, cY, r * 0.48, r * 0.19, -0.05 + tiltX * 0.15, 0, Math.PI * 2);
+  ctx.ellipse(cX, cY, r * 0.45, r * 0.17, -0.05 + tiltX * 0.15, 0, Math.PI * 2);
   ctx.fill();
+
   ctx.restore();
+  ctx.restore();
+}
+
+// ==========================================
+// 4. プラネタリウム・スノードームの中から見上げる空間レンダリング
+// ==========================================
+
+export function renderInsideDomeWorld(
+  source: HTMLImageElement | HTMLCanvasElement,
+  w: number,
+  h: number,
+  offsetY = 0.14
+): HTMLCanvasElement {
+  const out = document.createElement('canvas');
+  out.width = w;
+  out.height = h;
+  const ctx = out.getContext('2d')!;
+
+  const sCanvas = document.createElement('canvas');
+  sCanvas.width = w;
+  sCanvas.height = h;
+  const sCtx = sCanvas.getContext('2d')!;
+  const scale = Math.max(w / source.width, h / source.height);
+  const dw = source.width * scale;
+  const dh = source.height * scale;
+  sCtx.drawImage(source, (w - dw) / 2, (h - dh) / 2, dw, dh);
+
+  const srcPixels = sCtx.getImageData(0, 0, w, h).data;
+  const dstData = ctx.createImageData(w, h);
+  const dPixels = dstData.data;
+
+  const cx = w * 0.5;
+  const cy = h * 0.42;
+  const maxR = Math.sqrt(cx * cx + (h - cy) * (h - cy));
+
+  for (let y = 0; y < h; y++) {
+    const dy = (y - cy) / maxR;
+    for (let x = 0; x < w; x++) {
+      const dx = (x - cx) / maxR;
+      const r = Math.sqrt(dx * dx + dy * dy);
+      const idx = (y * w + x) * 4;
+
+      const domeCurve = 1.0 - 0.34 * r * r;
+      const uNorm = 0.5 + dx * domeCurve * 0.88;
+      const vNorm = 0.5 + (dy * domeCurve - offsetY * 0.45) * 0.88;
+
+      const u = Math.min(w - 1, Math.max(0, Math.round(uNorm * (w - 1))));
+      const v = Math.min(h - 1, Math.max(0, Math.round(vNorm * (h - 1))));
+      const sIdx = (v * w + u) * 4;
+
+      const shift = Math.round(Math.pow(r, 2.2) * 5.5);
+      const rIdx = (v * w + Math.min(w - 1, u + shift)) * 4;
+      const bIdx = (v * w + Math.max(0, u - shift)) * 4;
+
+      let cr = srcPixels[rIdx];
+      let cg = srcPixels[sIdx + 1];
+      let cb = srcPixels[bIdx + 2];
+
+      if (r > 0.52) {
+        const edgeT = Math.min(1, (r - 0.52) / 0.48);
+        const domeWallTint = Math.pow(edgeT, 1.8) * 0.52;
+        cr = cr * (1 - domeWallTint) + 18 * domeWallTint;
+        cg = cg * (1 - domeWallTint) + 32 * domeWallTint;
+        cb = cb * (1 - domeWallTint) + 64 * domeWallTint;
+      }
+
+      dPixels[idx] = Math.round(cr);
+      dPixels[idx + 1] = Math.round(cg);
+      dPixels[idx + 2] = Math.round(cb);
+      dPixels[idx + 3] = 255;
+    }
+  }
+
+  ctx.putImageData(dstData, 0, 0);
+  return out;
+}
+
+export function drawPlanetariumDomeOverlay(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  tiltX: number,
+  tiltY: number
+) {
+  const cx = w * 0.5 + tiltX * 26;
+  const cy = h * 0.36 + tiltY * 26;
+
+  ctx.save();
+
+  ctx.globalCompositeOperation = 'screen';
+  const zenithGlow = ctx.createRadialGradient(cx, cy * 0.65, 10, cx, cy * 0.85, w * 0.78);
+  zenithGlow.addColorStop(0, 'rgba(215, 238, 255, 0.28)');
+  zenithGlow.addColorStop(0.45, 'rgba(150, 200, 255, 0.10)');
+  zenithGlow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = zenithGlow;
+  ctx.fillRect(0, 0, w, h);
+
+  ctx.strokeStyle = 'rgba(200, 232, 255, 0.13)';
+  ctx.lineWidth = 1.2;
+
+  [w * 0.32, w * 0.54, w * 0.76, w * 0.98].forEach((radius) => {
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+    ctx.stroke();
+  });
+
+  for (let i = 0; i < 12; i++) {
+    const angle = (i * Math.PI) / 6 + tiltX * 0.08;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(angle) * 28, cy + Math.sin(angle) * 28);
+    ctx.lineTo(cx + Math.cos(angle) * w * 1.1, cy + Math.sin(angle) * w * 1.1);
+    ctx.stroke();
+  }
+
+  const prismArc = ctx.createLinearGradient(0, h * 0.08, w, h * 0.42);
+  prismArc.addColorStop(0, 'rgba(120, 210, 255, 0)');
+  prismArc.addColorStop(0.35, 'rgba(140, 220, 255, 0.16)');
+  prismArc.addColorStop(0.65, 'rgba(255, 195, 235, 0.14)');
+  prismArc.addColorStop(1, 'rgba(120, 210, 255, 0)');
+  ctx.fillStyle = prismArc;
+  ctx.beginPath();
+  ctx.ellipse(cx, cy - 20, w * 0.62, h * 0.24, -0.15, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.globalCompositeOperation = 'source-over';
+  const domeRim = ctx.createRadialGradient(w * 0.5, h * 0.45, w * 0.38, w * 0.5, h * 0.45, h * 0.68);
+  domeRim.addColorStop(0, 'rgba(0, 0, 0, 0)');
+  domeRim.addColorStop(0.76, 'rgba(10, 18, 35, 0.18)');
+  domeRim.addColorStop(0.94, 'rgba(140, 195, 255, 0.22)');
+  domeRim.addColorStop(1, 'rgba(6, 10, 20, 0.72)');
+  ctx.fillStyle = domeRim;
+  ctx.fillRect(0, 0, w, h);
 
   ctx.restore();
 }
 
 // ==========================================
-// 4. スノードーム台座・手持ち指・地球風・フィルム粒子
+// 5. 実写質感スノードーム台座（ピクセル質感焼き込み＋環境光反射＋刻印プレート）
 // ==========================================
 
-export function createRealisticBaseCanvas(style: BaseStyle): HTMLCanvasElement {
-  const w = 380;
-  const h = 120;
+export function createRealisticBaseCanvas(
+  style: BaseStyle,
+  ambientColor = 'rgb(255, 235, 195)'
+): HTMLCanvasElement {
+  const w = 400;
+  const h = 138;
   const c = document.createElement('canvas');
   c.width = w;
   c.height = h;
   const ctx = c.getContext('2d')!;
   const cx = w / 2;
 
+  const makeMaterialGrad = (leftX: number, rightX: number) => {
+    const g = ctx.createLinearGradient(leftX, 0, rightX, 0);
+    if (style === 'wood') {
+      g.addColorStop(0, '#140904');
+      g.addColorStop(0.18, '#452211');
+      g.addColorStop(0.35, '#733e22');
+      g.addColorStop(0.43, '#8c4f2d');
+      g.addColorStop(0.58, '#522b16');
+      g.addColorStop(0.82, '#291308');
+      g.addColorStop(1, '#100703');
+    } else if (style === 'brass') {
+      g.addColorStop(0, '#261b07');
+      g.addColorStop(0.16, '#8f6b2c');
+      g.addColorStop(0.32, '#dfc177');
+      g.addColorStop(0.41, '#f2dfa3');
+      g.addColorStop(0.54, '#a67d35');
+      g.addColorStop(0.78, '#634719');
+      g.addColorStop(0.9, '#b89246');
+      g.addColorStop(1, '#1f1405');
+    } else {
+      g.addColorStop(0, 'rgba(110, 135, 160, 0.45)');
+      g.addColorStop(0.28, 'rgba(215, 232, 248, 0.68)');
+      g.addColorStop(0.42, 'rgba(245, 250, 255, 0.8)');
+      g.addColorStop(0.7, 'rgba(155, 185, 210, 0.5)');
+      g.addColorStop(1, 'rgba(95, 120, 145, 0.38)');
+    }
+    return g;
+  };
+
+  // 1. 最下段ベースフット
+  ctx.save();
+  ctx.fillStyle = makeMaterialGrad(cx - 188, cx + 188);
+  ctx.beginPath();
+  ctx.moveTo(cx - 172, 92);
+  ctx.lineTo(cx + 172, 92);
+  ctx.lineTo(cx + 188, 112);
+  ctx.quadraticCurveTo(cx, 132, cx - 188, 112);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  // 2. 中段メイン胴体
   ctx.save();
   ctx.beginPath();
-  ctx.moveTo(cx - 142, 8);
-  ctx.lineTo(cx + 142, 8);
-  ctx.lineTo(cx + 178, 96);
-  ctx.quadraticCurveTo(cx, 116, cx - 178, 96);
+  ctx.moveTo(cx - 144, 18);
+  ctx.lineTo(cx + 144, 18);
+  ctx.bezierCurveTo(cx + 148, 52, cx + 166, 74, cx + 174, 93);
+  ctx.quadraticCurveTo(cx, 110, cx - 174, 93);
+  ctx.bezierCurveTo(cx - 166, 74, cx - 148, 52, cx - 144, 18);
   ctx.closePath();
   ctx.clip();
 
-  const grad = ctx.createLinearGradient(cx - 178, 0, cx + 178, 0);
-  if (style === 'wood') {
-    grad.addColorStop(0, '#1f0f08');
-    grad.addColorStop(0.24, '#5e331c');
-    grad.addColorStop(0.42, '#874e2f');
-    grad.addColorStop(0.68, '#4a2614');
-    grad.addColorStop(1, '#170a04');
-  } else if (style === 'brass') {
-    grad.addColorStop(0, '#3d2b0f');
-    grad.addColorStop(0.24, '#c49b4b');
-    grad.addColorStop(0.42, '#f3d994');
-    grad.addColorStop(0.68, '#8c6424');
-    grad.addColorStop(1, '#2e200a');
-  } else {
-    grad.addColorStop(0, 'rgba(130, 155, 175, 0.35)');
-    grad.addColorStop(0.32, 'rgba(240, 248, 255, 0.65)');
-    grad.addColorStop(0.65, 'rgba(175, 200, 220, 0.42)');
-    grad.addColorStop(1, 'rgba(110, 135, 155, 0.3)');
-  }
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, w, h);
+  ctx.fillStyle = makeMaterialGrad(cx - 174, cx + 174);
+  ctx.fillRect(0, 18, w, 95);
 
+  // 天然木目・金属ヘアラインの有機的描画
   if (style === 'wood') {
-    for (let i = 0; i < 44; i++) {
-      const y = 8 + i * 2.6;
-      ctx.strokeStyle = i % 2 === 0 ? 'rgba(20, 8, 2, 0.22)' : 'rgba(255, 190, 130, 0.08)';
-      ctx.lineWidth = 1.2;
+    for (let i = 0; i < 42; i++) {
+      const y = 19 + i * 2.2;
+      ctx.strokeStyle = i % 2 === 0 ? 'rgba(12, 4, 0, 0.26)' : 'rgba(245, 175, 110, 0.08)';
+      ctx.lineWidth = 1.1;
       ctx.beginPath();
       ctx.moveTo(0, y);
-      ctx.bezierCurveTo(w * 0.33, y + Math.sin(i) * 4, w * 0.66, y - Math.cos(i) * 4, w, y);
+      ctx.bezierCurveTo(
+        w * 0.33,
+        y + Math.sin(i * 0.65) * 5.5,
+        w * 0.66,
+        y - Math.cos(i * 0.55) * 4.5,
+        w,
+        y + Math.sin(i * 0.3) * 2
+      );
       ctx.stroke();
     }
   } else if (style === 'brass') {
-    for (let y = 8; y < h; y += 2) {
-      ctx.fillStyle = y % 4 === 0 ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)';
+    for (let y = 18; y < 110; y += 2) {
+      ctx.fillStyle = y % 4 === 0 ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.08)';
       ctx.fillRect(0, y, w, 1);
     }
   }
 
-  const contactShadow = ctx.createRadialGradient(cx, 6, 30, cx, 10, 155);
-  contactShadow.addColorStop(0, 'rgba(0, 0, 0, 0.88)');
-  contactShadow.addColorStop(0.55, 'rgba(0, 0, 0, 0.45)');
-  contactShadow.addColorStop(1, 'rgba(0, 0, 0, 0)');
-  ctx.fillStyle = contactShadow;
-  ctx.fillRect(0, 0, w, 60);
+  // 上部ネックリングの影
+  const neckShadow = ctx.createLinearGradient(0, 18, 0, 44);
+  neckShadow.addColorStop(0, 'rgba(0, 0, 0, 0.72)');
+  neckShadow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = neckShadow;
+  ctx.fillRect(0, 18, w, 26);
 
-  ctx.globalCompositeOperation = 'screen';
-  const bounceLight = ctx.createRadialGradient(cx, 26, 4, cx, 28, 82);
-  bounceLight.addColorStop(0, 'rgba(255, 248, 220, 0.38)');
-  bounceLight.addColorStop(1, 'rgba(0, 0, 0, 0)');
-  ctx.fillStyle = bounceLight;
-  ctx.fillRect(cx - 85, 0, 170, 56);
+  // 下部フット境界の影
+  const footCrease = ctx.createLinearGradient(0, 82, 0, 102);
+  footCrease.addColorStop(0, 'rgba(0, 0, 0, 0)');
+  footCrease.addColorStop(1, 'rgba(0, 0, 0, 0.62)');
+  ctx.fillStyle = footCrease;
+  ctx.fillRect(0, 82, w, 20);
 
   ctx.restore();
+
+  // 3. 最上段：ガラス球を受け止めるネックリング＆天面パース
+  ctx.save();
+  ctx.fillStyle = makeMaterialGrad(cx - 152, cx + 152);
+  ctx.beginPath();
+  ctx.ellipse(cx, 18, 150, 16, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  const topSurface = ctx.createRadialGradient(cx, 15, 25, cx, 15, 146);
+  topSurface.addColorStop(0, 'rgba(0, 0, 0, 0.94)');
+  topSurface.addColorStop(0.75, 'rgba(8, 6, 4, 0.78)');
+  topSurface.addColorStop(1, 'rgba(255, 255, 255, 0.22)');
+  ctx.fillStyle = topSurface;
+  ctx.beginPath();
+  ctx.ellipse(cx, 15, 144, 13, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 写真の色がガラスを透過して台座手前に落ちるリアルな環境光反射（カラーブリード）
+  ctx.globalCompositeOperation = 'screen';
+  const envBounce = ctx.createRadialGradient(cx, 23, 4, cx, 24, 92);
+  envBounce.addColorStop(0, ambientColor);
+  envBounce.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.globalAlpha = 0.42;
+  ctx.fillStyle = envBounce;
+  ctx.beginPath();
+  ctx.ellipse(cx, 23, 88, 10, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // 4. ベクター的なツルツル感を消すため、ピクセル単位の微細マテリアル粒子ノイズを焼き込む
+  const imgData = ctx.getImageData(0, 0, w, h);
+  const px = imgData.data;
+  for (let i = 0; i < px.length; i += 4) {
+    if (px[i + 3] > 0) {
+      const grain = (Math.random() - 0.5) * 16;
+      px[i] = Math.min(255, Math.max(0, px[i] + grain));
+      px[i + 1] = Math.min(255, Math.max(0, px[i + 1] + grain));
+      px[i + 2] = Math.min(255, Math.max(0, px[i + 2] + grain));
+    }
+  }
+  ctx.putImageData(imgData, 0, 0);
+
   return c;
+}
+
+// 落ち着いた金属彫り込みプレート（イラスト調のリベット丸ポチを廃止し、実写の刻印風デザインに）
+export function drawEngravedPlate(ctx: CanvasRenderingContext2D, cx: number, topY: number, text: string) {
+  const trimmed = text.trim();
+  const pw = 212;
+  const ph = 36;
+  const px = cx - pw / 2;
+
+  ctx.save();
+
+  // プレートの微細な落ち影
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.48)';
+  ctx.beginPath();
+  ctx.roundRect(px, topY + 2, pw, ph, 4);
+  ctx.fill();
+
+  // 落ち着いたアンティークメタル枠
+  const metal = ctx.createLinearGradient(px, topY, px + pw, topY);
+  metal.addColorStop(0, 'rgba(65, 50, 26, 0.88)');
+  metal.addColorStop(0.35, 'rgba(185, 152, 92, 0.92)');
+  metal.addColorStop(0.5, 'rgba(218, 188, 126, 0.95)');
+  metal.addColorStop(0.75, 'rgba(155, 124, 70, 0.9)');
+  metal.addColorStop(1, 'rgba(55, 42, 20, 0.88)');
+  ctx.fillStyle = metal;
+  ctx.beginPath();
+  ctx.roundRect(px, topY, pw, ph, 4);
+  ctx.fill();
+
+  // 内側の彫り込み面
+  ctx.fillStyle = 'rgba(16, 13, 10, 0.82)';
+  ctx.beginPath();
+  ctx.roundRect(px + 2, topY + 2, pw - 4, ph - 4, 2.5);
+  ctx.fill();
+
+  // 刻印テキスト（日本語・英数字どちらでも綺麗に収まるフォント設定）
+  ctx.textAlign = 'center';
+  if (trimmed.length > 0) {
+    ctx.fillStyle = '#f2deb3';
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
+    ctx.shadowBlur = 3;
+    ctx.font = '600 15px "DotGothic16", "Share Tech Mono", sans-serif';
+    ctx.fillText(trimmed, cx, topY + 23, pw - 16);
+  } else {
+    ctx.fillStyle = 'rgba(242, 222, 179, 0.38)';
+    ctx.font = '400 11px "DotGothic16", sans-serif';
+    ctx.fillText('タップして文字を入力', cx, topY + 22);
+  }
+
+  ctx.restore();
 }
 
 export function drawPinchingFingers(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number) {

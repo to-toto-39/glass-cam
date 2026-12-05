@@ -23,7 +23,10 @@ import {
   drawBlurredPhotoBackdrop,
   renderWorldInsideSphere,
   drawParallaxCrystalLayer,
+  renderInsideDomeWorld,
+  drawPlanetariumDomeOverlay,
   createRealisticBaseCanvas,
+  drawEngravedPlate,
   drawPinchingFingers,
   renderTinyPlanet,
   createGrainCanvas,
@@ -37,7 +40,7 @@ const TWEAK_TABS: { id: TweakSubTab; label: string }[] = [
   { id: 'filter', label: 'フィルター' },
 ];
 
-const SETTINGS_STORAGE_KEY = 'glass-cam-settings-v1';
+const SETTINGS_STORAGE_KEY = 'glass-cam-settings-v2';
 
 type SavedSettings = {
   activePresetId: string;
@@ -53,6 +56,7 @@ type SavedSettings = {
   lightIntensity: number;
   ledColor: LedColorMode;
   showStamp: boolean;
+  plateText: string;
 };
 
 function loadInitialSettings(): SavedSettings {
@@ -70,6 +74,7 @@ function loadInitialSettings(): SavedSettings {
     lightIntensity: 60,
     ledColor: 'cream',
     showStamp: true,
+    plateText: 'TOKYO 2026',
   };
 
   try {
@@ -106,12 +111,15 @@ export function App() {
   const [bgBlur, setBgBlur] = useState<number>(initial.bgBlur);
   const [lightIntensity, setLightIntensity] = useState<number>(initial.lightIntensity);
 
+  const [planetZoom, setPlanetZoom] = useState<number>(1.0);
+  const [planetAngle, setPlanetAngle] = useState<number>(0);
+
+  // 台座プレート専用テキスト ＆ デジタル日付テキスト
+  const [plateText, setPlateText] = useState<string>(initial.plateText);
   const [dateText, setDateText] = useState<string>(() => getTodayFormatted());
-  const [eventText, setEventText] = useState<string>('');
   const [ledColor, setLedColor] = useState<LedColorMode>(initial.ledColor);
   const [showStamp, setShowStamp] = useState<boolean>(initial.showStamp);
 
-  // サブパネル状態（'none' | 'text' | 'tweak'）とこだわり調整内の分類タブ
   const [openDrawer, setOpenDrawer] = useState<'none' | 'text' | 'tweak'>('none');
   const [tweakTab, setTweakTab] = useState<TweakSubTab>('main');
 
@@ -126,6 +134,7 @@ export function App() {
   const albumInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const bgInputRef = useRef<HTMLInputElement | null>(null);
+  const plateInputRef = useRef<HTMLInputElement | null>(null);
 
   const sourceImageRef = useRef<HTMLImageElement | HTMLCanvasElement | null>(null);
   const customBgImageRef = useRef<HTMLImageElement | HTMLCanvasElement | null>(null);
@@ -133,6 +142,7 @@ export function App() {
 
   const sphereNormalRef = useRef<HTMLCanvasElement | null>(null);
   const sphereInvertRef = useRef<HTMLCanvasElement | null>(null);
+  const insideDomeRef = useRef<HTMLCanvasElement | null>(null);
   const baseCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const planetRef = useRef<HTMLCanvasElement | null>(null);
   const grainRef = useRef<HTMLCanvasElement | null>(null);
@@ -161,10 +171,11 @@ export function App() {
         lightIntensity,
         ledColor,
         showStamp,
+        plateText,
       };
       localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(toSave));
     } catch {
-      // ignore storage errors
+      // ignore
     }
   }, [
     activePresetId,
@@ -180,6 +191,7 @@ export function App() {
     lightIntensity,
     ledColor,
     showStamp,
+    plateText,
   ]);
 
   useEffect(() => {
@@ -191,7 +203,7 @@ export function App() {
   }, [hasCustomBg]);
 
   useEffect(() => {
-    baseCanvasRef.current = createRealisticBaseCanvas(baseStyle);
+    baseCanvasRef.current = createRealisticBaseCanvas(baseStyle, extractedColorsRef.current[0]);
   }, [baseStyle]);
 
   const toggleSound = () => {
@@ -289,6 +301,7 @@ export function App() {
     ) => {
       sphereNormalRef.current = renderWorldInsideSphere(mainImg, bgImg, 520, false, offsetY);
       sphereInvertRef.current = renderWorldInsideSphere(mainImg, bgImg, 520, true, offsetY);
+      insideDomeRef.current = renderInsideDomeWorld(mainImg, 600, 750, offsetY);
     },
     []
   );
@@ -304,18 +317,18 @@ export function App() {
     (img: HTMLImageElement | HTMLCanvasElement) => {
       sourceImageRef.current = img;
       const activeBg = hasCustomBgRef.current && customBgImageRef.current ? customBgImageRef.current : img;
-      extractedColorsRef.current = extractColorsFromSource(img);
+      const colors = extractColorsFromSource(img);
+      extractedColorsRef.current = colors;
+      baseCanvasRef.current = createRealisticBaseCanvas(baseStyle, colors[0]);
       rebuildSpheres(img, activeBg, lensOffsetY);
-      planetRef.current = renderTinyPlanet(img, 520);
+      planetRef.current = renderTinyPlanet(img, 540);
       initParticles(particleModeRef.current, true);
     },
-    [initParticles, rebuildSpheres, lensOffsetY]
+    [initParticles, rebuildSpheres, lensOffsetY, baseStyle]
   );
 
   useEffect(() => {
     grainRef.current = createGrainCanvas(300);
-    baseCanvasRef.current = createRealisticBaseCanvas(baseStyle);
-
     const sample = createDefaultSampleImage();
     prepareImageCaches(sample);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -345,6 +358,25 @@ export function App() {
     setShakeNotice(true);
     setTimeout(() => setShakeNotice(false), 1100);
   }, []);
+
+  // プレビュー画面のタップ処理（スノードームの台座をタップしたときは文字入力を開く）
+  const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (lensMode === 'snowdome') {
+      const rect = e.currentTarget.getBoundingClientRect();
+      const canvasY = ((e.clientY - rect.top) / rect.height) * 750;
+      const canvasX = ((e.clientX - rect.left) / rect.width) * 600;
+      // 台座プレート付近のタップ判定
+      if (canvasY >= 475 && canvasY <= 615 && canvasX >= 110 && canvasX <= 490) {
+        triggerHaptic(true);
+        setOpenDrawer('text');
+        setTimeout(() => {
+          plateInputRef.current?.focus();
+        }, 60);
+        return;
+      }
+    }
+    triggerShakeEffect(1.0);
+  };
 
   const attachMotionListeners = useCallback(() => {
     const handleOrientation = (e: DeviceOrientationEvent) => {
@@ -571,7 +603,7 @@ export function App() {
       const ty = smoothTiltRef.current.y;
 
       const cx = W / 2;
-      const cy = 295;
+      const cy = 285;
       const activeBg = hasCustomBg && customBgImageRef.current ? customBgImageRef.current : src;
 
       if (lensMode === 'snowdome') {
@@ -581,31 +613,22 @@ export function App() {
           drawAmbientGlassBackdrop(ctx, W, H, cy, extractedColorsRef.current, tx, ty);
         }
 
-        const r = 226;
-        const baseY = cy + r - 30;
+        const r = 224;
+        const baseY = cy + r - 24;
 
         ctx.save();
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.58)';
         ctx.beginPath();
-        ctx.ellipse(cx, baseY + 98, 182, 16, 0, 0, Math.PI * 2);
+        ctx.ellipse(cx, baseY + 114, 192, 16, 0, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
 
         if (baseCanvasRef.current) {
-          ctx.drawImage(baseCanvasRef.current, cx - 190, baseY - 6);
+          ctx.drawImage(baseCanvasRef.current, cx - 200, baseY - 12);
         }
 
-        ctx.save();
-        ctx.fillStyle = 'rgba(10, 10, 14, 0.75)';
-        ctx.beginPath();
-        ctx.roundRect(cx - 98, baseY + 26, 196, 38, 5);
-        ctx.fill();
-
-        ctx.fillStyle = '#f5dfb0';
-        ctx.font = '600 13px "Share Tech Mono", monospace';
-        ctx.textAlign = 'center';
-        ctx.fillText(eventText || 'MEMORY', cx, baseY + 50);
-        ctx.restore();
+        // ユーザーが入力できる台座プレート文字を描画
+        drawEngravedPlate(ctx, cx, baseY + 34, plateText);
 
         const sphere = sphereNormalRef.current;
         if (sphere) {
@@ -668,41 +691,26 @@ export function App() {
         ctx.fillStyle = bottomFade;
         ctx.fillRect(0, H - 150, W, 150);
       } else if (lensMode === 'inside') {
-        ctx.save();
-        const scale = Math.max((W + 90) / src.width, (H + 90) / src.height);
-        const dw = src.width * scale;
-        const dh = src.height * scale;
-        ctx.drawImage(src, (W - dw) / 2 - tx * 18, (H - dh) / 2 - ty * 18, dw, dh);
-
-        const innerGlass = ctx.createRadialGradient(
-          cx + tx * 30,
-          H * 0.45 + ty * 30,
-          W * 0.32,
-          cx,
-          H * 0.45,
-          H * 0.65
-        );
-        innerGlass.addColorStop(0, 'rgba(255,255,255,0)');
-        innerGlass.addColorStop(0.72, 'rgba(180,220,255,0.08)');
-        innerGlass.addColorStop(0.92, 'rgba(255,255,255,0.28)');
-        innerGlass.addColorStop(1, 'rgba(10,20,40,0.65)');
-        ctx.fillStyle = innerGlass;
-        ctx.fillRect(0, 0, W, H);
-
-        ctx.strokeStyle = 'rgba(255,255,255,0.32)';
-        ctx.lineWidth = 8;
-        ctx.beginPath();
-        ctx.arc(cx + tx * 24, H * 0.62 + ty * 24, W * 0.68, Math.PI * 1.18, Math.PI * 1.82);
-        ctx.stroke();
-        ctx.restore();
+        const insideImg = insideDomeRef.current;
+        if (insideImg) {
+          ctx.save();
+          const pScale = 1.08;
+          const dw = W * pScale;
+          const dh = H * pScale;
+          ctx.drawImage(insideImg, (W - dw) / 2 - tx * 18, (H - dh) / 2 - ty * 18, dw, dh);
+          ctx.restore();
+        }
 
         drawParticles(ctx, tx, ty);
+        drawPlanetariumDomeOverlay(ctx, W, H, tx, ty);
       } else if (lensMode === 'planet') {
         const planet = planetRef.current;
+        const pCy = 330;
         if (planet) {
           ctx.save();
-          ctx.translate(W / 2, 20 + W / 2);
-          ctx.rotate(tx * 0.18);
+          ctx.translate(cx, pCy);
+          ctx.rotate(tx * 0.18 + (planetAngle * Math.PI) / 180);
+          ctx.scale(planetZoom, planetZoom);
           ctx.drawImage(planet, -W / 2, -W / 2, W, W);
           ctx.restore();
 
@@ -712,16 +720,16 @@ export function App() {
           ctx.fillStyle = topFill;
           ctx.fillRect(0, 0, W, 90);
 
-          const botFill = ctx.createLinearGradient(0, W - 40, 0, H);
+          const botFill = ctx.createLinearGradient(0, H - 180, 0, H);
           botFill.addColorStop(0, 'rgba(11,16,33,0)');
-          botFill.addColorStop(0.35, '#0b1021');
+          botFill.addColorStop(0.45, '#0b1021');
           botFill.addColorStop(1, '#070a14');
           ctx.fillStyle = botFill;
-          ctx.fillRect(0, W - 40, W, H - (W - 40));
+          ctx.fillRect(0, H - 180, W, 180);
         }
 
         drawParticles(ctx, tx, ty);
-        const vig = ctx.createRadialGradient(cx, 320, 160, cx, 320, 380);
+        const vig = ctx.createRadialGradient(cx, pCy, 160, cx, pCy, 380);
         vig.addColorStop(0, 'rgba(0,0,0,0)');
         vig.addColorStop(1, 'rgba(0,0,0,0.58)');
         ctx.fillStyle = vig;
@@ -825,23 +833,18 @@ export function App() {
           ctx.drawImage(grainRef.current, 0, 0, W, H);
         }
         ctx.restore();
+      } else if (filterMode === 'clear' && grainRef.current) {
+        // クリアでもごく自然なカメラセンサー粒子をうっすら重ね、ガラス・背景・台座を1枚の実写として馴染ませる
+        ctx.save();
+        ctx.globalCompositeOperation = 'soft-light';
+        ctx.globalAlpha = 0.28;
+        ctx.drawImage(grainRef.current, 0, 0, W, H);
+        ctx.restore();
       }
 
       if (showStamp) {
         const ledPalette = LED_COLORS[ledColor];
-        const hasEvent = eventText.trim().length > 0;
-        drawSevenSegmentText(ctx, dateText, cx, hasEvent ? H - 104 : H - 78, 32, ledPalette);
-
-        if (hasEvent) {
-          ctx.save();
-          ctx.textAlign = 'center';
-          ctx.fillStyle = ledPalette.main;
-          ctx.shadowColor = ledPalette.glow;
-          ctx.shadowBlur = 12;
-          ctx.font = '400 23px "DotGothic16", "Share Tech Mono", sans-serif';
-          ctx.fillText(eventText, cx, H - 34);
-          ctx.restore();
-        }
+        drawSevenSegmentText(ctx, dateText, cx, H - 78, 32, ledPalette);
       }
 
       animId = requestAnimationFrame(render);
@@ -859,9 +862,11 @@ export function App() {
     bgStyle,
     hasCustomBg,
     bgBlur,
+    planetZoom,
+    planetAngle,
     lightIntensity,
     dateText,
-    eventText,
+    plateText,
     ledColor,
     showStamp,
   ]);
@@ -945,7 +950,7 @@ export function App() {
         gap: '6px',
       }}
     >
-      {/* 1. 極薄ヘッダー（ロゴ ＋ センサー・音 ＋ 撮影・選択） */}
+      {/* 1. 極薄ヘッダー */}
       <header style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px', flexShrink: 0 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
           <span
@@ -1021,7 +1026,7 @@ export function App() {
         />
       </header>
 
-      {/* 2. 最大化されたメインプレビュー */}
+      {/* 2. 最大化されたメインプレビュー（台座タップで文字入力も開く） */}
       <div
         style={{
           flex: 1,
@@ -1036,7 +1041,7 @@ export function App() {
           ref={canvasRef}
           width={600}
           height={750}
-          onClick={() => triggerShakeEffect(1.0)}
+          onClick={handleCanvasClick}
           onPointerMove={handlePointerMoveOnCanvas}
           onPointerLeave={handlePointerLeaveCanvas}
           style={{
@@ -1068,7 +1073,7 @@ export function App() {
           gap: '5px',
         }}
       >
-        {/* サブドロワー①：文字入力 */}
+        {/* サブドロワー①：文字入力（台座プレート文字 ＆ デジタル日付） */}
         {openDrawer === 'text' && (
           <div
             style={{
@@ -1082,7 +1087,9 @@ export function App() {
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <span style={{ fontSize: '10px', color: '#FF9F1C' }}>✍️ 日付・イベント名</span>
+              <span style={{ fontSize: '10px', color: '#FF9F1C' }}>
+                ✍️ {lensMode === 'snowdome' ? '台座プレート＆日付の文字' : '日付スタンプ設定'}
+              </span>
               <button
                 type="button"
                 onClick={() => setOpenDrawer('none')}
@@ -1100,7 +1107,32 @@ export function App() {
               </button>
             </div>
 
+            {/* スノードーム台座の刻印文字入力欄（いつでも打てる） */}
             <div style={{ display: 'flex', gap: '5px', alignItems: 'center' }}>
+              <span style={{ fontSize: '10px', color: '#aeaeb2', whiteSpace: 'nowrap' }}>🏛️ 台座</span>
+              <input
+                ref={plateInputRef}
+                type="text"
+                value={plateText}
+                onChange={(e) => setPlateText(e.target.value)}
+                placeholder="台座に刻む文字（例：TOKYO 2026 / 卒業旅行）"
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  padding: '5px 8px',
+                  borderRadius: '8px',
+                  border: '1px solid #52525b',
+                  backgroundColor: '#121214',
+                  color: '#f2deb3',
+                  fontSize: '16px',
+                  fontFamily: '"DotGothic16", "Share Tech Mono", sans-serif',
+                }}
+              />
+            </div>
+
+            {/* 下部のLEDデジタル日付入力欄 */}
+            <div style={{ display: 'flex', gap: '5px', alignItems: 'center' }}>
+              <span style={{ fontSize: '10px', color: '#aeaeb2', whiteSpace: 'nowrap' }}>📟 日付</span>
               <input
                 type="text"
                 value={dateText}
@@ -1123,27 +1155,9 @@ export function App() {
                 onClick={() => setShowStamp(!showStamp)}
                 style={{ padding: '5px 9px', fontSize: '10px', borderRadius: '8px' }}
               >
-                {showStamp ? '表示ON' : 'OFF'}
+                {showStamp ? '日付ON' : 'OFF'}
               </TsumButton>
             </div>
-
-            <input
-              type="text"
-              value={eventText}
-              onChange={(e) => setEventText(e.target.value)}
-              placeholder="イベント名（空欄で日付のみ）"
-              style={{
-                width: '100%',
-                padding: '5px 8px',
-                borderRadius: '8px',
-                border: '1px solid #3f3f46',
-                backgroundColor: '#121214',
-                color: LED_COLORS[ledColor].main,
-                fontSize: '16px',
-                fontFamily: '"DotGothic16", sans-serif',
-                boxSizing: 'border-box',
-              }}
-            />
 
             <SlideOptionGroup
               items={(Object.keys(LED_COLORS) as LedColorMode[]).map((key) => ({
@@ -1159,7 +1173,7 @@ export function App() {
           </div>
         )}
 
-        {/* サブドロワー②：こだわり調整（開いているときは完成スタイルを非表示にし、メイン・エフェクト・フィルターで分類） */}
+        {/* サブドロワー②：こだわり調整 */}
         {openDrawer === 'tweak' ? (
           <div
             style={{
@@ -1191,10 +1205,8 @@ export function App() {
               </button>
             </div>
 
-            {/* 3分類タブ：メイン / エフェクト / フィルター */}
             <SlideOptionGroup items={TWEAK_TABS} value={tweakTab} onChange={setTweakTab} columns={3} compact />
 
-            {/* 分類①：メイン（レンズ・周り背景・ビー玉反転/指・ドーム台座） */}
             {tweakTab === 'main' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
                 <SlideOptionGroup
@@ -1284,7 +1296,6 @@ export function App() {
               </div>
             )}
 
-            {/* 分類②：エフェクト（舞い散る粒子） */}
             {tweakTab === 'effect' && (
               <SlideOptionGroup
                 items={PARTICLE_OPTIONS}
@@ -1298,7 +1309,6 @@ export function App() {
               />
             )}
 
-            {/* 分類③：フィルター（光・質感 ＋ 光の加減） */}
             {tweakTab === 'filter' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
                 <SlideOptionGroup
@@ -1331,7 +1341,6 @@ export function App() {
             )}
           </div>
         ) : (
-          /* 通常時：完成スタイル6つを表示（こだわり調整を開いている間は隠す） */
           <SlideOptionGroup
             items={STYLE_PRESETS.map((p) => ({ id: p.id, label: p.label, icon: p.icon }))}
             value={activePresetId}
@@ -1341,53 +1350,90 @@ export function App() {
           />
         )}
 
-        {/* 表で見える「ピント（背景ボケ）」＆「↕ 位置（レンズ内写真位置）」調整バー */}
-        {isSphereMode && (
-          <div
-            style={{
-              backgroundColor: '#18181b',
-              borderRadius: '9px',
-              padding: '4px 8px',
-              border: '1px solid #2e2e33',
-              display: 'grid',
-              gridTemplateColumns: '1fr 1fr',
-              gap: '8px',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-              <span style={{ fontSize: '10px', color: '#aeaeb2', whiteSpace: 'nowrap' }}>
-                ピント:{bgStyle === 'dark' ? '暗' : bgBlur}
-              </span>
-              <input
-                type="range"
-                min={0}
-                max={36}
-                value={bgBlur}
-                onChange={(e) => {
-                  setBgStyle('photo');
-                  setBgBlur(Number(e.target.value));
-                }}
-                style={{ flex: 1, minWidth: 0, accentColor: '#FF9F1C', cursor: 'pointer', height: '14px' }}
-              />
-            </div>
+        {/* 高さ固定の「ピント／広さ」＆「↕ 位置／↻ 回転」スライダーバー */}
+        <div
+          style={{
+            backgroundColor: '#18181b',
+            borderRadius: '9px',
+            padding: '4px 8px',
+            border: '1px solid #2e2e33',
+            display: 'grid',
+            gridTemplateColumns: '1fr 1fr',
+            gap: '8px',
+          }}
+        >
+          {lensMode === 'planet' ? (
+            <>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                <span style={{ fontSize: '10px', color: '#aeaeb2', whiteSpace: 'nowrap' }}>
+                  🌍 広さ:{Math.round(planetZoom * 100)}%
+                </span>
+                <input
+                  type="range"
+                  min={70}
+                  max={145}
+                  value={Math.round(planetZoom * 100)}
+                  onChange={(e) => setPlanetZoom(Number(e.target.value) / 100)}
+                  style={{ flex: 1, minWidth: 0, accentColor: '#FF9F1C', cursor: 'pointer', height: '14px' }}
+                />
+              </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-              <span style={{ fontSize: '10px', color: '#aeaeb2', whiteSpace: 'nowrap' }}>
-                ↕ 位置
-              </span>
-              <input
-                type="range"
-                min={-25}
-                max={35}
-                value={Math.round(lensOffsetY * 100)}
-                onChange={(e) => setLensOffsetY(Number(e.target.value) / 100)}
-                style={{ flex: 1, minWidth: 0, accentColor: '#FF9F1C', cursor: 'pointer', height: '14px' }}
-              />
-            </div>
-          </div>
-        )}
+              <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                <span style={{ fontSize: '10px', color: '#aeaeb2', whiteSpace: 'nowrap' }}>
+                  ↻ 回転
+                </span>
+                <input
+                  type="range"
+                  min={-180}
+                  max={180}
+                  value={planetAngle}
+                  onChange={(e) => setPlanetAngle(Number(e.target.value))}
+                  style={{ flex: 1, minWidth: 0, accentColor: '#FF9F1C', cursor: 'pointer', height: '14px' }}
+                />
+              </div>
+            </>
+          ) : (
+            <>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                <span style={{ fontSize: '10px', color: '#aeaeb2', whiteSpace: 'nowrap' }}>
+                  {lensMode === 'inside' ? '🌌 発光' : `ピント:${bgStyle === 'dark' ? '暗' : bgBlur}`}
+                </span>
+                <input
+                  type="range"
+                  min={0}
+                  max={36}
+                  value={lensMode === 'inside' ? Math.round((lightIntensity / 100) * 36) : bgBlur}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    if (lensMode === 'inside') {
+                      setLightIntensity(Math.max(15, Math.round((val / 36) * 100)));
+                    } else {
+                      setBgStyle('photo');
+                      setBgBlur(val);
+                    }
+                  }}
+                  style={{ flex: 1, minWidth: 0, accentColor: '#FF9F1C', cursor: 'pointer', height: '14px' }}
+                />
+              </div>
 
-        {/* サブ機能バー：おまかせ ＋ 文字 ＋ こだわり調整 */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                <span style={{ fontSize: '10px', color: '#aeaeb2', whiteSpace: 'nowrap' }}>
+                  ↕ 位置
+                </span>
+                <input
+                  type="range"
+                  min={-25}
+                  max={35}
+                  value={Math.round(lensOffsetY * 100)}
+                  onChange={(e) => setLensOffsetY(Number(e.target.value) / 100)}
+                  style={{ flex: 1, minWidth: 0, accentColor: '#FF9F1C', cursor: 'pointer', height: '14px' }}
+                />
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* サブ機能バー */}
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1.15fr', gap: '5px', paddingBottom: '2px' }}>
           <TsumButton
             variant="dark"
