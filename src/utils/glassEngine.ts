@@ -263,20 +263,114 @@ export function drawAmbientGlassBackdrop(
   ctx.fillRect(0, 0, w, h);
 
   ctx.save();
-  ctx.filter = 'blur(26px)';
-  ctx.globalAlpha = 0.28;
+  ctx.globalAlpha = 0.24;
   const spots = [
-    { x: w * 0.16 - tiltX * 14, y: h * 0.18 - tiltY * 14, r: 65 },
-    { x: w * 0.84 - tiltX * 14, y: h * 0.22 - tiltY * 14, r: 75 },
-    { x: w * 0.14 - tiltX * 14, y: h * 0.72 - tiltY * 14, r: 60 },
-    { x: w * 0.86 - tiltX * 14, y: h * 0.76 - tiltY * 14, r: 70 },
+    { x: w * 0.16 - tiltX * 14, y: h * 0.18 - tiltY * 14, r: 95 },
+    { x: w * 0.84 - tiltX * 14, y: h * 0.22 - tiltY * 14, r: 105 },
+    { x: w * 0.14 - tiltX * 14, y: h * 0.72 - tiltY * 14, r: 90 },
+    { x: w * 0.86 - tiltX * 14, y: h * 0.76 - tiltY * 14, r: 100 },
   ];
   spots.forEach((sp, i) => {
-    ctx.fillStyle = accentColors[i % accentColors.length] || '#ffd166';
+    const col = accentColors[i % accentColors.length] || '#ffd166';
+    const g = ctx.createRadialGradient(sp.x, sp.y, 4, sp.x, sp.y, sp.r);
+    g.addColorStop(0, col);
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
     ctx.beginPath();
     ctx.arc(sp.x, sp.y, sp.r, 0, Math.PI * 2);
     ctx.fill();
   });
+  ctx.restore();
+}
+
+// iOS Safari でも確実にガウスぼかし風の光学ボケを作る段階ダウンサンプリング描画
+const blurBuffers: HTMLCanvasElement[] = [];
+function getBlurBuffer(index: number, w: number, h: number): HTMLCanvasElement {
+  if (!blurBuffers[index]) {
+    blurBuffers[index] = document.createElement('canvas');
+  }
+  const c = blurBuffers[index];
+  if (c.width !== w || c.height !== h) {
+    c.width = w;
+    c.height = h;
+  }
+  return c;
+}
+
+export function drawBlurredPhotoBackdrop(
+  ctx: CanvasRenderingContext2D,
+  bgSource: HTMLImageElement | HTMLCanvasElement,
+  w: number,
+  h: number,
+  blurAmount: number,
+  brightness: number,
+  tiltX: number,
+  tiltY: number
+) {
+  ctx.save();
+  // 画角（ズーム率）は固定したまま、傾き視差分の余裕だけ確保する
+  const margin = 36;
+  const scale = Math.max((w + margin) / bgSource.width, (h + margin) / bgSource.height);
+  const dw = bgSource.width * scale;
+  const dh = bgSource.height * scale;
+  const dx = (w - dw) / 2 - tiltX * 14;
+  const dy = (h - dh) / 2 - tiltY * 14;
+
+  if (blurAmount <= 0) {
+    ctx.drawImage(bgSource, dx, dy, dw, dh);
+  } else {
+    // 段階的に縮小してから拡大補間することで、全スマホブラウザで滑らかな光学ボケを作る
+    const factor = Math.max(1, 1 + blurAmount * 0.72);
+    const targetW = Math.max(18, Math.round(w / factor));
+    const targetH = Math.max(22, Math.round(h / factor));
+
+    let currentSource: HTMLImageElement | HTMLCanvasElement = bgSource;
+    let curW = w;
+    let curH = h;
+    let bufIdx = 0;
+
+    // 1ステップ目：対象画角でバッファ0に描画
+    const baseBuf = getBlurBuffer(bufIdx++, w, h);
+    const bCtx = baseBuf.getContext('2d')!;
+    bCtx.imageSmoothingEnabled = true;
+    bCtx.imageSmoothingQuality = 'high';
+    bCtx.clearRect(0, 0, w, h);
+    bCtx.drawImage(bgSource, dx, dy, dw, dh);
+    currentSource = baseBuf;
+
+    // 半分ずつ段階的に縮小してガウスぼかしに近い滑らかさを得る
+    while (curW * 0.5 > targetW && bufIdx < 6) {
+      curW = Math.max(targetW, Math.round(curW * 0.5));
+      curH = Math.max(targetH, Math.round(curH * 0.5));
+      const stepBuf = getBlurBuffer(bufIdx++, curW, curH);
+      const sCtx = stepBuf.getContext('2d')!;
+      sCtx.imageSmoothingEnabled = true;
+      sCtx.imageSmoothingQuality = 'high';
+      sCtx.clearRect(0, 0, curW, curH);
+      sCtx.drawImage(currentSource, 0, 0, curW, curH);
+      currentSource = stepBuf;
+    }
+
+    // 最終目標サイズへ縮小
+    const finalBuf = getBlurBuffer(bufIdx, targetW, targetH);
+    const fCtx = finalBuf.getContext('2d')!;
+    fCtx.imageSmoothingEnabled = true;
+    fCtx.imageSmoothingQuality = 'high';
+    fCtx.clearRect(0, 0, targetW, targetH);
+    fCtx.drawImage(currentSource, 0, 0, targetW, targetH);
+
+    // メインCanvasへ滑らかに拡大描画（ズーム率が変わらない真のボケ背景）
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(finalBuf, 0, 0, w, h);
+  }
+
+  // 明るさ調整オーバーレイ
+  if (brightness < 1) {
+    ctx.fillStyle = `rgba(0, 0, 0, ${1 - brightness})`;
+    ctx.fillRect(0, 0, w, h);
+  }
+
   ctx.restore();
 }
 
@@ -323,8 +417,6 @@ export function renderWorldInsideSphere(
       if (r2 <= 1.0) {
         const r = Math.sqrt(r2);
 
-        // 【強いビー玉球面屈折】
-        // 中心部は大きくズーム拡大され、外周に向かって地平線や景色がぐにゃっと丸く湾曲する非線形マッピング
         const distortedR = 0.38 * r + 0.62 * Math.pow(r, 2.75);
         const scale = r === 0 ? 0 : (distortedR / r) * 0.98;
         const dir = invert ? -1 : 1;
@@ -333,23 +425,19 @@ export function renderWorldInsideSphere(
         const v = Math.min(size - 1, Math.max(0, Math.round((ny * scale * dir * 0.5 + 0.5) * (size - 1))));
         const sIdx = (v * size + u) * 4;
 
-        // ガラス外周のプリズム色収差（赤と青の光がわずかにズレてエモいレンズ感が出る）
         const edgeShift = Math.round(Math.pow(r, 2.4) * 5.2);
         const uRed = Math.min(size - 1, u + edgeShift);
         const uBlue = Math.max(0, u - edgeShift);
         const rIdx = (v * size + uRed) * 4;
         const bIdx = (v * size + uBlue) * 4;
 
-        // ビー玉にピントが合って鮮やか＆少しエモい温かみが出る発色補正
         const boost = (val: number) => Math.min(255, Math.max(0, (val - 122) * 1.12 + 128));
         let mr = boost(mainPixels[rIdx]);
         let mg = boost(mainPixels[sIdx + 1]);
         let mb = boost(mainPixels[bIdx + 2]);
 
-        // 外周83%〜100%：ガラス玉の縁で背後の明るい景色が逆向きに全反射して透け込む光学リング
         if (r > 0.83) {
           const rimT = Math.min(1, (r - 0.83) / 0.17);
-          // ガラスの厚みの屈折陰影は控えめにして、背景の明るい光が透け込む割合を高める
           const glassShadow = Math.sin(rimT * Math.PI) * 0.14;
           const bgRefractBlend = Math.pow(rimT, 1.8) * 0.68;
 
@@ -367,7 +455,6 @@ export function renderWorldInsideSphere(
           mb = (mb * (1 - bgRefractBlend) + tintB * bgRefractBlend) * (1 - glassShadow);
         }
 
-        // 最外周1.5pxを背景のボケに滑らかに溶け込ませる
         const edgeAlpha = r > 0.988 ? Math.max(0, 1 - (r - 0.988) / 0.012) : 1;
 
         dPixels[idx] = Math.round(mr);
@@ -384,9 +471,6 @@ export function renderWorldInsideSphere(
   return out;
 }
 
-/**
- * 傾き（tiltX, tiltY）に応じて窓の反射光やハレーションが立体的に移動するガラス表面レイヤー
- */
 export function drawParallaxCrystalLayer(
   ctx: CanvasRenderingContext2D,
   cx: number,
@@ -401,7 +485,6 @@ export function drawParallaxCrystalLayer(
   ctx.arc(cx, cy, r, 0, Math.PI * 2);
   ctx.clip();
 
-  // 1. ガラス球の立体感（暗くしすぎず、縁が光る透明クリスタル感）
   const lightX = cx - r * 0.15 + tiltX * 28;
   const lightY = cy - r * 0.18 + tiltY * 28;
   const innerShade = ctx.createRadialGradient(lightX, lightY, r * 0.42, cx, cy, r);
@@ -413,10 +496,8 @@ export function drawParallaxCrystalLayer(
   ctx.fillStyle = innerShade;
   ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
 
-  // 2. スノードーム特有の「厚底ガラス層」
   if (isSnowdome) {
     ctx.save();
-    ctx.filter = 'blur(9px)';
     const thickBottom = ctx.createRadialGradient(cx, cy + r * 0.92, r * 0.1, cx, cy + r * 0.85, r * 0.65);
     thickBottom.addColorStop(0, 'rgba(235, 250, 255, 0.48)');
     thickBottom.addColorStop(0.55, 'rgba(180, 220, 240, 0.16)');
@@ -428,15 +509,13 @@ export function drawParallaxCrystalLayer(
     ctx.restore();
   }
 
-  // 3. 傾きに合わせてスライドする空・光の映り込み（エモいハレーション付き）
   const specAngleShift = tiltX * 0.24 + tiltY * 0.12;
   const specOx = tiltX * 24;
   const specOy = tiltY * 24;
 
   ctx.save();
   ctx.globalCompositeOperation = 'screen';
-  ctx.filter = 'blur(10px)';
-  ctx.fillStyle = 'rgba(255, 252, 245, 0.36)';
+  ctx.fillStyle = 'rgba(255, 252, 245, 0.26)';
   ctx.beginPath();
   ctx.arc(cx + specOx, cy + specOy, r * 0.78, Math.PI * 1.13 + specAngleShift, Math.PI * 1.48 + specAngleShift);
   ctx.arc(cx + specOx, cy + specOy, r * 0.64, Math.PI * 1.48 + specAngleShift, Math.PI * 1.13 + specAngleShift, true);
@@ -444,18 +523,16 @@ export function drawParallaxCrystalLayer(
   ctx.fill();
   ctx.restore();
 
-  // 4. 芯のある窓枠ハイライト
   ctx.save();
   ctx.globalCompositeOperation = 'screen';
-  ctx.filter = 'blur(2.5px)';
   const coreSpec = ctx.createLinearGradient(
     cx - r * 0.65 + specOx,
     cy - r * 0.65 + specOy,
     cx - r * 0.1 + specOx,
     cy - r * 0.35 + specOy
   );
-  coreSpec.addColorStop(0, 'rgba(255, 255, 255, 0.78)');
-  coreSpec.addColorStop(0.65, 'rgba(255, 255, 255, 0.3)');
+  coreSpec.addColorStop(0, 'rgba(255, 255, 255, 0.72)');
+  coreSpec.addColorStop(0.65, 'rgba(255, 255, 255, 0.26)');
   coreSpec.addColorStop(1, 'rgba(255, 255, 255, 0)');
   ctx.fillStyle = coreSpec;
   ctx.beginPath();
@@ -464,21 +541,19 @@ export function drawParallaxCrystalLayer(
   ctx.closePath();
   ctx.fill();
 
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.34)';
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.32)';
   ctx.beginPath();
   ctx.ellipse(cx - r * 0.68 + specOx * 0.8, cy + r * 0.22 + specOy * 0.8, r * 0.022, r * 0.08, -0.28, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
 
-  // 5. 底面の内部集光（コースティクス：太陽の光がガラス玉の中で集まって輝く）
   ctx.save();
   ctx.globalCompositeOperation = 'screen';
-  ctx.filter = 'blur(12px)';
   const cX = cx + r * 0.06 - tiltX * 26;
   const cY = cy + r * 0.76 - tiltY * 14;
   const innerCaustic = ctx.createRadialGradient(cX, cY, 4, cX, cY, r * 0.52);
-  innerCaustic.addColorStop(0, 'rgba(255, 252, 230, 0.55)');
-  innerCaustic.addColorStop(0.5, 'rgba(210, 240, 255, 0.22)');
+  innerCaustic.addColorStop(0, 'rgba(255, 252, 230, 0.52)');
+  innerCaustic.addColorStop(0.5, 'rgba(210, 240, 255, 0.2)');
   innerCaustic.addColorStop(1, 'rgba(0, 0, 0, 0)');
   ctx.fillStyle = innerCaustic;
   ctx.beginPath();
@@ -570,7 +645,6 @@ export function createRealisticBaseCanvas(style: BaseStyle): HTMLCanvasElement {
 
 export function drawPinchingFingers(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number) {
   ctx.save();
-  ctx.filter = 'blur(6px)';
 
   const leftGrad = ctx.createLinearGradient(cx - r * 1.15, cy + r * 1.25, cx - r * 0.45, cy + r * 0.65);
   leftGrad.addColorStop(0, '#140e0c');
