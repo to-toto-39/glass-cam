@@ -283,7 +283,6 @@ export function drawAmbientGlassBackdrop(
   ctx.restore();
 }
 
-// iOS Safari でも確実にガウスぼかし風の光学ボケを作る段階ダウンサンプリング描画
 const blurBuffers: HTMLCanvasElement[] = [];
 function getBlurBuffer(index: number, w: number, h: number): HTMLCanvasElement {
   if (!blurBuffers[index]) {
@@ -308,7 +307,6 @@ export function drawBlurredPhotoBackdrop(
   tiltY: number
 ) {
   ctx.save();
-  // 画角（ズーム率）は固定したまま、傾き視差分の余裕だけ確保する
   const margin = 36;
   const scale = Math.max((w + margin) / bgSource.width, (h + margin) / bgSource.height);
   const dw = bgSource.width * scale;
@@ -319,7 +317,6 @@ export function drawBlurredPhotoBackdrop(
   if (blurAmount <= 0) {
     ctx.drawImage(bgSource, dx, dy, dw, dh);
   } else {
-    // 段階的に縮小してから拡大補間することで、全スマホブラウザで滑らかな光学ボケを作る
     const factor = Math.max(1, 1 + blurAmount * 0.72);
     const targetW = Math.max(18, Math.round(w / factor));
     const targetH = Math.max(22, Math.round(h / factor));
@@ -329,7 +326,6 @@ export function drawBlurredPhotoBackdrop(
     let curH = h;
     let bufIdx = 0;
 
-    // 1ステップ目：対象画角でバッファ0に描画
     const baseBuf = getBlurBuffer(bufIdx++, w, h);
     const bCtx = baseBuf.getContext('2d')!;
     bCtx.imageSmoothingEnabled = true;
@@ -338,7 +334,6 @@ export function drawBlurredPhotoBackdrop(
     bCtx.drawImage(bgSource, dx, dy, dw, dh);
     currentSource = baseBuf;
 
-    // 半分ずつ段階的に縮小してガウスぼかしに近い滑らかさを得る
     while (curW * 0.5 > targetW && bufIdx < 6) {
       curW = Math.max(targetW, Math.round(curW * 0.5));
       curH = Math.max(targetH, Math.round(curH * 0.5));
@@ -351,7 +346,6 @@ export function drawBlurredPhotoBackdrop(
       currentSource = stepBuf;
     }
 
-    // 最終目標サイズへ縮小
     const finalBuf = getBlurBuffer(bufIdx, targetW, targetH);
     const fCtx = finalBuf.getContext('2d')!;
     fCtx.imageSmoothingEnabled = true;
@@ -359,13 +353,11 @@ export function drawBlurredPhotoBackdrop(
     fCtx.clearRect(0, 0, targetW, targetH);
     fCtx.drawImage(currentSource, 0, 0, targetW, targetH);
 
-    // メインCanvasへ滑らかに拡大描画（ズーム率が変わらない真のボケ背景）
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(finalBuf, 0, 0, w, h);
   }
 
-  // 明るさ調整オーバーレイ
   if (brightness < 1) {
     ctx.fillStyle = `rgba(0, 0, 0, ${1 - brightness})`;
     ctx.fillRect(0, 0, w, h);
@@ -375,14 +367,15 @@ export function drawBlurredPhotoBackdrop(
 }
 
 // ==========================================
-// 3. 本物のビー玉・球体レンズの強い球面屈折レンダリング
+// 3. 本物のビー玉・球体レンズの強い球面屈折レンダリング（上下位置オフセット対応）
 // ==========================================
 
 export function renderWorldInsideSphere(
   mainSource: HTMLImageElement | HTMLCanvasElement,
   bgSource: HTMLImageElement | HTMLCanvasElement,
   size: number,
-  invert: boolean
+  invert: boolean,
+  offsetY = 0.12
 ): HTMLCanvasElement {
   const out = document.createElement('canvas');
   out.width = size;
@@ -418,11 +411,14 @@ export function renderWorldInsideSphere(
         const r = Math.sqrt(r2);
 
         const distortedR = 0.38 * r + 0.62 * Math.pow(r, 2.75);
-        const scale = r === 0 ? 0 : (distortedR / r) * 0.98;
+        const scale = r === 0 ? 0 : (distortedR / r) * 0.94;
         const dir = invert ? -1 : 1;
 
+        // offsetY 分だけレンズ内の写真を下方向へシフト（反転時は逆向きに補正）
+        const shiftedNy = ny - offsetY * dir;
+
         const u = Math.min(size - 1, Math.max(0, Math.round((nx * scale * dir * 0.5 + 0.5) * (size - 1))));
-        const v = Math.min(size - 1, Math.max(0, Math.round((ny * scale * dir * 0.5 + 0.5) * (size - 1))));
+        const v = Math.min(size - 1, Math.max(0, Math.round((shiftedNy * scale * dir * 0.5 + 0.5) * (size - 1))));
         const sIdx = (v * size + u) * 4;
 
         const edgeShift = Math.round(Math.pow(r, 2.4) * 5.2);
