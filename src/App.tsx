@@ -35,15 +35,36 @@ import {
 
 type TweakSubTab = 'main' | 'effect' | 'filter';
 
+type PhotoSettings = {
+  activePresetId: string;
+  lensMode: LensMode;
+  particleMode: ParticleMode;
+  filterMode: FilterMode;
+  baseStyle: BaseStyle;
+  marbleInvert: boolean;
+  handHold: boolean;
+  lensOffsetY: number;
+  marbleCenterY: number;
+  bgStyle: 'photo' | 'dark';
+  bgBlur: number;
+  lightIntensity: number;
+  planetZoom: number;
+  planetAngle: number;
+  dateText: string;
+  plateText: string;
+  ledColor: LedColorMode;
+  showStamp: boolean;
+};
+
 type PhotoItem = {
   source: HTMLImageElement | HTMLCanvasElement;
-  dateStr: string;
   isNight: boolean;
   colors: string[];
   sphereNormal: HTMLCanvasElement;
   sphereInvert: HTMLCanvasElement;
   insideDome: HTMLCanvasElement;
   planet: HTMLCanvasElement;
+  settings: PhotoSettings;
 };
 
 const TWEAK_TABS: { id: TweakSubTab; label: string }[] = [
@@ -117,6 +138,31 @@ function formatFileDate(lastModified?: number): string {
   return `${y}.${m}.${day}`;
 }
 
+function createAutoSettingsForPhoto(isNight: boolean, dateStr: string, defaultPlateText: string): PhotoSettings {
+  const presetId = isNight ? 'memory_dome' : 'clear_marble';
+  const preset = STYLE_PRESETS.find((p) => p.id === presetId) || STYLE_PRESETS[0];
+  return {
+    activePresetId: preset.id,
+    lensMode: preset.lensMode,
+    particleMode: preset.particleMode,
+    filterMode: preset.filterMode,
+    baseStyle: preset.baseStyle,
+    marbleInvert: preset.marbleInvert,
+    handHold: preset.handHold,
+    lensOffsetY: 0.14,
+    marbleCenterY: 346,
+    bgStyle: preset.bgStyle,
+    bgBlur: preset.bgBlur,
+    lightIntensity: preset.lightIntensity,
+    planetZoom: 1.0,
+    planetAngle: 0,
+    dateText: dateStr,
+    plateText: defaultPlateText,
+    ledColor: preset.ledColor,
+    showStamp: true,
+  };
+}
+
 export function App() {
   const initial = useRef<SavedSettings>(loadInitialSettings()).current;
 
@@ -128,8 +174,6 @@ export function App() {
   const [marbleInvert, setMarbleInvert] = useState<boolean>(initial.marbleInvert);
   const [handHold, setHandHold] = useState<boolean>(initial.handHold);
   const [lensOffsetY, setLensOffsetY] = useState<number>(initial.lensOffsetY);
-
-  // ビー玉の画面上のY座標（指で上下ドラッグして自由に動かせる）
   const [marbleCenterY, setMarbleCenterY] = useState<number>(initial.marbleCenterY);
 
   const [bgStyle, setBgStyle] = useState<'photo' | 'dark'>(initial.bgStyle);
@@ -153,7 +197,6 @@ export function App() {
   const [recordProgress, setRecordProgress] = useState<number>(0);
   const [savedPreviewUrl, setSavedPreviewUrl] = useState<string | null>(null);
 
-  // 複数枚写真スライドショー管理
   const [photoCount, setPhotoCount] = useState<number>(1);
   const [currentPhotoIdx, setCurrentPhotoIdx] = useState<number>(0);
 
@@ -170,6 +213,7 @@ export function App() {
   const currentIdxRef = useRef<number>(0);
   const prevIdxRef = useRef<number | null>(null);
   const fadeStartTimeRef = useRef<number>(0);
+  const isLoadingItemSettingsRef = useRef<boolean>(false);
 
   const customBgImageRef = useRef<HTMLImageElement | HTMLCanvasElement | null>(null);
   const hasCustomBgRef = useRef<boolean>(false);
@@ -183,7 +227,6 @@ export function App() {
   const smoothTiltRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const lastShakeTimeRef = useRef<number>(0);
 
-  // 指でビー玉を上下にドラッグするための状態Ref
   const dragStateRef = useRef<{
     active: boolean;
     startClientY: number;
@@ -191,7 +234,7 @@ export function App() {
     moved: boolean;
   }>({ active: false, startClientY: 0, startMarbleY: initial.marbleCenterY, moved: false });
 
-  const showBanner = useCallback((msg: string, duration = 2200) => {
+  const showBanner = useCallback((msg: string, duration = 2600) => {
     setStatusBanner(msg);
     setTimeout(() => {
       setStatusBanner((prev) => (prev === msg ? null : prev));
@@ -199,6 +242,34 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    if (isLoadingItemSettingsRef.current) return;
+
+    const currentSettings: PhotoSettings = {
+      activePresetId,
+      lensMode,
+      particleMode,
+      filterMode,
+      baseStyle,
+      marbleInvert,
+      handHold,
+      lensOffsetY,
+      marbleCenterY,
+      bgStyle,
+      bgBlur,
+      lightIntensity,
+      planetZoom,
+      planetAngle,
+      dateText,
+      plateText,
+      ledColor,
+      showStamp,
+    };
+
+    const currentItem = photoItemsRef.current[currentIdxRef.current];
+    if (currentItem) {
+      currentItem.settings = currentSettings;
+    }
+
     try {
       const toSave: SavedSettings = {
         activePresetId,
@@ -234,9 +305,12 @@ export function App() {
     bgStyle,
     bgBlur,
     lightIntensity,
+    planetZoom,
+    planetAngle,
+    dateText,
+    plateText,
     ledColor,
     showStamp,
-    plateText,
   ]);
 
   useEffect(() => {
@@ -261,6 +335,31 @@ export function App() {
       soundEngine.playBeep(1100);
     }
   };
+
+  const syncStatesFromSettings = useCallback((s: PhotoSettings) => {
+    isLoadingItemSettingsRef.current = true;
+    setActivePresetId(s.activePresetId);
+    setLensMode(s.lensMode);
+    setParticleMode(s.particleMode);
+    setFilterMode(s.filterMode);
+    setBaseStyle(s.baseStyle);
+    setMarbleInvert(s.marbleInvert);
+    setHandHold(s.handHold);
+    setLensOffsetY(s.lensOffsetY);
+    setMarbleCenterY(s.marbleCenterY);
+    setBgStyle(s.bgStyle);
+    setBgBlur(s.bgBlur);
+    setLightIntensity(s.lightIntensity);
+    setPlanetZoom(s.planetZoom);
+    setPlanetAngle(s.planetAngle);
+    setDateText(s.dateText);
+    setPlateText(s.plateText);
+    setLedColor(s.ledColor);
+    setShowStamp(s.showStamp);
+    requestAnimationFrame(() => {
+      isLoadingItemSettingsRef.current = false;
+    });
+  }, []);
 
   const applyStylePreset = useCallback((presetId: string) => {
     const preset = STYLE_PRESETS.find((p) => p.id === presetId);
@@ -343,32 +442,33 @@ export function App() {
     particlesRef.current = list;
   }, []);
 
-  // 1枚の画像からレンズキャッシュ・昼夜判定・抽出色を構築
   const buildPhotoItem = useCallback(
     (
       img: HTMLImageElement | HTMLCanvasElement,
       dateStr: string,
-      offsetY: number,
-      customBg: HTMLImageElement | HTMLCanvasElement | null
+      defaultPlate: string,
+      customBg: HTMLImageElement | HTMLCanvasElement | null,
+      overrideSettings?: PhotoSettings
     ): PhotoItem => {
+      const isNight = detectImageIsNight(img);
+      const settings = overrideSettings || createAutoSettingsForPhoto(isNight, dateStr, defaultPlate);
       const bg = customBg || img;
       return {
         source: img,
-        dateStr,
-        isNight: detectImageIsNight(img),
+        isNight,
         colors: extractColorsFromSource(img),
-        sphereNormal: renderWorldInsideSphere(img, bg, 500, false, offsetY),
-        sphereInvert: renderWorldInsideSphere(img, bg, 500, true, offsetY),
-        insideDome: renderInsideDomeWorld(img, 600, 750, offsetY),
+        sphereNormal: renderWorldInsideSphere(img, bg, 500, false, settings.lensOffsetY),
+        sphereInvert: renderWorldInsideSphere(img, bg, 500, true, settings.lensOffsetY),
+        insideDome: renderInsideDomeWorld(img, 600, 750, settings.lensOffsetY),
         planet: renderTinyPlanet(img, 520),
+        settings,
       };
     },
     []
   );
 
-  // 写真リスト（1枚または複数枚）をセットし、昼夜を自動認識して初期スタイルを切り替える
   const applyPhotoList = useCallback(
-    (items: PhotoItem[], autoDetectDayNight = true) => {
+    (items: PhotoItem[], showNotice = true) => {
       if (items.length === 0) return;
       photoItemsRef.current = items;
       currentIdxRef.current = 0;
@@ -377,41 +477,34 @@ export function App() {
       setCurrentPhotoIdx(0);
 
       const first = items[0];
-      setDateText(first.dateStr);
-      baseCanvasRef.current = createRealisticBaseCanvas(baseStyle, first.colors[0]);
+      syncStatesFromSettings(first.settings);
+      baseCanvasRef.current = createRealisticBaseCanvas(first.settings.baseStyle, first.colors[0]);
+      initParticles(first.settings.particleMode, first.settings.particleMode !== 'none', first.colors);
 
-      if (autoDetectDayNight) {
-        if (first.isNight) {
-          applyStylePreset('memory_dome');
-          initParticles('photo', true, first.colors);
-          showBanner(
-            items.length > 1
-              ? `🌙 夜景を認識 → 思い出ドーム（${items.length}枚選択中）`
-              : '🌙 夜景を認識 → 思い出ドームに設定'
-          );
+      if (showNotice) {
+        if (items.length > 1) {
+          showBanner(`👈 左右タップで1枚ずつ切替・編集（${items.length}枚） 👉`, 3200);
         } else {
-          applyStylePreset('clear_marble');
-          initParticles('none', false, first.colors);
           showBanner(
-            items.length > 1
-              ? `☀️ 昼の景色を認識 → クリア玉（${items.length}枚選択中）`
-              : '☀️ 昼の景色を認識 → クリア玉に設定'
+            first.isNight ? '🌙 夜景を認識 → 思い出ドームに設定' : '☀️ 昼の景色を認識 → クリア玉に設定',
+            2200
           );
         }
-      } else {
-        initParticles(particleModeRef.current, true, first.colors);
       }
     },
-    [applyStylePreset, baseStyle, initParticles, showBanner]
+    [initParticles, showBanner, syncStatesFromSettings]
   );
 
-  // スライドショーで次の写真へ滑らかにクロスフェード切り替え
   const switchToPhotoIndex = useCallback(
-    (nextIdx: number) => {
+    (nextIdx: number, playBeep = false) => {
       const items = photoItemsRef.current;
       if (items.length <= 1) return;
       const safeIdx = ((nextIdx % items.length) + items.length) % items.length;
       if (safeIdx === currentIdxRef.current) return;
+
+      if (playBeep) {
+        triggerHaptic(true);
+      }
 
       prevIdxRef.current = currentIdxRef.current;
       currentIdxRef.current = safeIdx;
@@ -419,41 +512,38 @@ export function App() {
       setCurrentPhotoIdx(safeIdx);
 
       const nextItem = items[safeIdx];
-      setDateText(nextItem.dateStr);
-      baseCanvasRef.current = createRealisticBaseCanvas(baseStyle, nextItem.colors[0]);
+      syncStatesFromSettings(nextItem.settings);
+      baseCanvasRef.current = createRealisticBaseCanvas(nextItem.settings.baseStyle, nextItem.colors[0]);
 
-      // 切り替え時に新しい写真の色で粒子をふわっと舞い上げる
-      if (particleModeRef.current !== 'none') {
-        const palette =
-          particleModeRef.current === 'photo'
-            ? nextItem.colors
-            : particleModeRef.current === 'snow'
-              ? ['#ffffff', '#f0f9ff', '#e0f2fe']
-              : ['#fde047', '#f59e0b', '#fef08a', '#ffffff'];
-        particlesRef.current.forEach((p, idx) => {
-          p.color = palette[idx % palette.length];
-          p.vx += (Math.random() - 0.5) * 4.5;
-          p.vy = -(1.5 + Math.random() * 4.0);
-        });
+      if (nextItem.settings.particleMode !== 'none') {
+        initParticles(nextItem.settings.particleMode, true, nextItem.colors);
+      } else {
+        particlesRef.current = [];
       }
     },
-    [baseStyle]
+    [initParticles, syncStatesFromSettings]
   );
 
-  // lensOffsetY 変更時に全写真の球体・ドームキャッシュを再構築
   useEffect(() => {
-    if (photoItemsRef.current.length === 0) return;
+    const item = photoItemsRef.current[currentIdxRef.current];
+    if (!item) return;
     const customBg = hasCustomBgRef.current ? customBgImageRef.current : null;
-    photoItemsRef.current = photoItemsRef.current.map((item) =>
-      buildPhotoItem(item.source, item.dateStr, lensOffsetY, customBg)
-    );
-  }, [lensOffsetY, buildPhotoItem]);
+    const bg = customBg || item.source;
+    item.sphereNormal = renderWorldInsideSphere(item.source, bg, 500, false, lensOffsetY);
+    item.sphereInvert = renderWorldInsideSphere(item.source, bg, 500, true, lensOffsetY);
+    item.insideDome = renderInsideDomeWorld(item.source, 600, 750, lensOffsetY);
+  }, [lensOffsetY]);
 
-  // 初回マウント時にサンプル画像を読み込み
   useEffect(() => {
     grainRef.current = createGrainCanvas(300);
     const sample = createDefaultSampleImage();
-    const item = buildPhotoItem(sample, getTodayFormatted(), lensOffsetY, null);
+    const initialSettings: PhotoSettings = {
+      ...initial,
+      planetZoom: 1.0,
+      planetAngle: 0,
+      dateText: getTodayFormatted(),
+    };
+    const item = buildPhotoItem(sample, getTodayFormatted(), initial.plateText, null, initialSettings);
     applyPhotoList([item], false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -462,41 +552,24 @@ export function App() {
     initParticles(particleMode, true);
   }, [particleMode, initParticles]);
 
-  // 複数枚選択中のプレビュー自動スライド（録画中以外も2.6秒ごとに切り替え確認できる）
-  useEffect(() => {
-    if (photoCount <= 1 || isRecording) return;
-    const timer = setInterval(() => {
-      switchToPhotoIndex(currentIdxRef.current + 1);
-    }, 2600);
-    return () => clearInterval(timer);
-  }, [photoCount, isRecording, switchToPhotoIndex]);
+  const triggerShakeEffect = useCallback((strength = 1.0) => {
+    const now = Date.now();
+    if (now - lastShakeTimeRef.current < 320) return;
+    lastShakeTimeRef.current = now;
 
-  const triggerShakeEffect = useCallback(
-    (strength = 1.0) => {
-      const now = Date.now();
-      if (now - lastShakeTimeRef.current < 320) return;
-      lastShakeTimeRef.current = now;
+    if (typeof navigator !== 'undefined' && navigator.vibrate) {
+      navigator.vibrate([12, 25, 12]);
+    }
+    soundEngine.playGlassShake(strength);
 
-      if (typeof navigator !== 'undefined' && navigator.vibrate) {
-        navigator.vibrate([12, 25, 12]);
-      }
-      soundEngine.playGlassShake(strength);
+    if (particleModeRef.current !== 'none') {
+      particlesRef.current.forEach((p) => {
+        p.vx += (Math.random() - 0.5) * 7.5 * strength;
+        p.vy = -(2.4 + Math.random() * 6.0 * strength);
+      });
+    }
+  }, []);
 
-      if (particleModeRef.current !== 'none') {
-        particlesRef.current.forEach((p) => {
-          p.vx += (Math.random() - 0.5) * 7.5 * strength;
-          p.vy = -(2.4 + Math.random() * 6.0 * strength);
-        });
-      }
-
-      showBanner('✨ シャラシャラ…！', 950);
-    },
-    [showBanner]
-  );
-
-  // ==========================================
-  // プレビュー上の指操作（上下ドラッグでビー玉移動 ＆ 短タップで粒子・台座入力）
-  // ==========================================
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
     dragStateRef.current = {
@@ -508,7 +581,6 @@ export function App() {
   };
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    // PCマウスの傾き視差
     if (e.pointerType === 'mouse' && !dragStateRef.current.active) {
       const rect = e.currentTarget.getBoundingClientRect();
       const nx = ((e.clientX - rect.left) / rect.width - 0.5) * 2;
@@ -545,14 +617,14 @@ export function App() {
       return;
     }
 
-    // ドラッグではなく短いタップだった場合
+    const rect = e.currentTarget.getBoundingClientRect();
+    const canvasX = ((e.clientX - rect.left) / rect.width) * 600;
+    const canvasY = ((e.clientY - rect.top) / rect.height) * 750;
+
     if (lensMode === 'snowdome') {
-      const rect = e.currentTarget.getBoundingClientRect();
-      const canvasY = ((e.clientY - rect.top) / rect.height) * 750;
-      const canvasX = ((e.clientX - rect.left) / rect.width) * 600;
       const domeCy = Math.min(350, marbleCenterY);
       const baseY = domeCy + 224 - 24;
-      if (canvasY >= baseY + 15 && canvasY <= baseY + 95 && canvasX >= 110 && canvasX <= 490) {
+      if (canvasY >= baseY + 15 && canvasY <= baseY + 95 && canvasX >= 140 && canvasX <= 460) {
         triggerHaptic(true);
         setOpenDrawer('text');
         setTimeout(() => {
@@ -562,10 +634,17 @@ export function App() {
       }
     }
 
-    // 複数枚選択中ならタップで次の写真へ送る＋粒子も舞わせる
     if (photoItemsRef.current.length > 1) {
-      switchToPhotoIndex(currentIdxRef.current + 1);
+      if (canvasX < 185) {
+        switchToPhotoIndex(currentIdxRef.current - 1, true);
+        return;
+      }
+      if (canvasX > 415) {
+        switchToPhotoIndex(currentIdxRef.current + 1, true);
+        return;
+      }
     }
+
     triggerShakeEffect(1.0);
   };
 
@@ -573,9 +652,6 @@ export function App() {
     targetTiltRef.current = { x: 0, y: 0 };
   };
 
-  // ==========================================
-  // 加速度・ジャイロセンサー
-  // ==========================================
   const attachMotionListeners = useCallback(() => {
     const handleOrientation = (e: DeviceOrientationEvent) => {
       if (e.gamma === null || e.beta === null) return;
@@ -649,7 +725,6 @@ export function App() {
     }
   }, [attachMotionListeners]);
 
-  // 1枚または複数枚の写真ファイル読み込み（最大10枚）
   const handleMainFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const fileList = e.target.files;
     if (!fileList || fileList.length === 0) return;
@@ -665,7 +740,7 @@ export function App() {
             reader.onload = () => {
               const img = new Image();
               img.onload = () => {
-                resolve(buildPhotoItem(img, formatFileDate(file.lastModified), lensOffsetY, customBg));
+                resolve(buildPhotoItem(img, formatFileDate(file.lastModified), plateText, customBg));
               };
               img.onerror = () => resolve(null);
               img.src = reader.result as string;
@@ -696,7 +771,7 @@ export function App() {
         setHasCustomBg(true);
         setBgStyle('photo');
         photoItemsRef.current = photoItemsRef.current.map((item) =>
-          buildPhotoItem(item.source, item.dateStr, lensOffsetY, img)
+          buildPhotoItem(item.source, item.settings.dateText, item.settings.plateText, img, item.settings)
         );
       };
       img.src = reader.result as string;
@@ -710,36 +785,36 @@ export function App() {
     setHasCustomBg(false);
     setBgStyle('photo');
     photoItemsRef.current = photoItemsRef.current.map((item) =>
-      buildPhotoItem(item.source, item.dateStr, lensOffsetY, null)
+      buildPhotoItem(item.source, item.settings.dateText, item.settings.plateText, null, item.settings)
     );
   };
 
-  // ==========================================
-  // メインCanvasアニメーション＆クロスフェード描画ループ
-  // ==========================================
   useEffect(() => {
     let animId: number;
     const W = 600;
     const H = 750;
 
-    const drawPhotoLayer = (
+    const drawConfiguredPhotoFrame = (
       ctx: CanvasRenderingContext2D,
       item: PhotoItem,
       alpha: number,
       tx: number,
-      ty: number
+      ty: number,
+      includeParticles: boolean
     ) => {
       if (alpha <= 0) return;
+      const s = item.settings;
+
       ctx.save();
       ctx.globalAlpha = alpha;
 
       const cx = W / 2;
       const activeBg = hasCustomBg && customBgImageRef.current ? customBgImageRef.current : item.source;
 
-      if (lensMode === 'snowdome') {
-        const domeCy = Math.min(350, marbleCenterY);
-        if (bgStyle === 'photo') {
-          drawBlurredPhotoBackdrop(ctx, activeBg, W, H, bgBlur, 0.78, tx, ty);
+      if (s.lensMode === 'snowdome') {
+        const domeCy = Math.min(350, s.marbleCenterY);
+        if (s.bgStyle === 'photo') {
+          drawBlurredPhotoBackdrop(ctx, activeBg, W, H, s.bgBlur, 0.78, tx, ty);
         } else {
           drawAmbientGlassBackdrop(ctx, W, H, domeCy, item.colors, tx, ty);
         }
@@ -754,11 +829,10 @@ export function App() {
         ctx.fill();
         ctx.restore();
 
-        if (baseCanvasRef.current) {
-          ctx.drawImage(baseCanvasRef.current, cx - 200, baseY - 12);
-        }
+        const baseCanvas = createRealisticBaseCanvas(s.baseStyle, item.colors[0]);
+        ctx.drawImage(baseCanvas, cx - 200, baseY - 12);
 
-        drawEngravedPlate(ctx, cx, baseY + 34, plateText);
+        drawEngravedPlate(ctx, cx, baseY + 34, s.plateText);
 
         ctx.save();
         ctx.beginPath();
@@ -768,12 +842,17 @@ export function App() {
         const dw = r * 2 * pScale;
         ctx.drawImage(item.sphereNormal, cx - dw / 2 - tx * 14, domeCy - dw / 2 - ty * 14, dw, dw);
         ctx.restore();
-      } else if (lensMode === 'marble') {
-        const mCy = marbleCenterY;
+
+        if (includeParticles && s.particleMode !== 'none') {
+          drawParticlesClipped(ctx, tx, ty, s.particleMode, { cx, cy: domeCy, r: r - 2 });
+        }
+        drawParallaxCrystalLayer(ctx, cx, domeCy, r, tx, ty, true);
+      } else if (s.lensMode === 'marble') {
+        const mCy = s.marbleCenterY;
         const r = 236;
 
-        if (bgStyle === 'photo') {
-          drawBlurredPhotoBackdrop(ctx, activeBg, W, H, bgBlur, 0.96, tx, ty);
+        if (s.bgStyle === 'photo') {
+          drawBlurredPhotoBackdrop(ctx, activeBg, W, H, s.bgBlur, 0.96, tx, ty);
         } else {
           drawAmbientGlassBackdrop(ctx, W, H, mCy, item.colors, tx, ty);
         }
@@ -790,7 +869,7 @@ export function App() {
         ctx.fill();
         ctx.restore();
 
-        const sphere = marbleInvert ? item.sphereInvert : item.sphereNormal;
+        const sphere = s.marbleInvert ? item.sphereInvert : item.sphereNormal;
         ctx.save();
         ctx.beginPath();
         ctx.arc(cx, mCy, r, 0, Math.PI * 2);
@@ -799,17 +878,37 @@ export function App() {
         const dw = r * 2 * pScale;
         ctx.drawImage(sphere, cx - dw / 2 - tx * 15, mCy - dw / 2 - ty * 15, dw, dw);
         ctx.restore();
-      } else if (lensMode === 'inside') {
+
+        if (includeParticles && s.particleMode !== 'none') {
+          drawParticlesClipped(ctx, tx, ty, s.particleMode, { cx, cy: mCy, r: r - 2 });
+        }
+        drawParallaxCrystalLayer(ctx, cx, mCy, r, tx, ty, false);
+
+        if (s.handHold) {
+          drawPinchingFingers(ctx, cx, mCy, r);
+        }
+
+        const bottomFade = ctx.createLinearGradient(0, H - 150, 0, H);
+        bottomFade.addColorStop(0, 'rgba(0, 0, 0, 0)');
+        bottomFade.addColorStop(1, 'rgba(8, 10, 16, 0.48)');
+        ctx.fillStyle = bottomFade;
+        ctx.fillRect(0, H - 150, W, 150);
+      } else if (s.lensMode === 'inside') {
         const pScale = 1.08;
         const dw = W * pScale;
         const dh = H * pScale;
         ctx.drawImage(item.insideDome, (W - dw) / 2 - tx * 18, (H - dh) / 2 - ty * 18, dw, dh);
-      } else if (lensMode === 'planet') {
+
+        if (includeParticles && s.particleMode !== 'none') {
+          drawParticlesClipped(ctx, tx, ty, s.particleMode);
+        }
+        drawPlanetariumDomeOverlay(ctx, W, H, tx, ty);
+      } else if (s.lensMode === 'planet') {
         const pCy = 330;
         ctx.save();
         ctx.translate(cx, pCy);
-        ctx.rotate(tx * 0.18 + (planetAngle * Math.PI) / 180);
-        ctx.scale(planetZoom, planetZoom);
+        ctx.rotate(tx * 0.18 + (s.planetAngle * Math.PI) / 180);
+        ctx.scale(s.planetZoom, s.planetZoom);
         ctx.drawImage(item.planet, -W / 2, -W / 2, W, W);
         ctx.restore();
 
@@ -825,18 +924,139 @@ export function App() {
         botFill.addColorStop(1, '#070a14');
         ctx.fillStyle = botFill;
         ctx.fillRect(0, H - 180, W, 180);
+
+        if (includeParticles && s.particleMode !== 'none') {
+          drawParticlesClipped(ctx, tx, ty, s.particleMode);
+        }
+        const vig = ctx.createRadialGradient(cx, pCy, 160, cx, pCy, 380);
+        vig.addColorStop(0, 'rgba(0,0,0,0)');
+        vig.addColorStop(1, 'rgba(0,0,0,0.58)');
+        ctx.fillStyle = vig;
+        ctx.fillRect(0, 0, W, H);
+      }
+
+      const intensity = s.lightIntensity / 100;
+      const focusY = s.lensMode === 'marble' ? s.marbleCenterY : 285;
+
+      if (s.filterMode === 'utsurun') {
+        ctx.save();
+        ctx.fillStyle = `rgba(16, 52, 34, ${0.14 * intensity})`;
+        ctx.fillRect(0, 0, W, H);
+
+        ctx.globalCompositeOperation = 'screen';
+        const flash = ctx.createRadialGradient(cx, focusY * 0.95, 20, cx, focusY * 0.95, W * 0.72);
+        flash.addColorStop(0, `rgba(255, 244, 224, ${0.34 * intensity})`);
+        flash.addColorStop(0.55, `rgba(255, 214, 170, ${0.12 * intensity})`);
+        flash.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = flash;
+        ctx.fillRect(0, 0, W, H);
+
+        ctx.globalCompositeOperation = 'source-over';
+        const vig = ctx.createRadialGradient(cx, H / 2, W * 0.36, cx, H / 2, H * 0.7);
+        vig.addColorStop(0, 'rgba(0,0,0,0)');
+        vig.addColorStop(1, `rgba(0,0,0,${0.36 * intensity})`);
+        ctx.fillStyle = vig;
+        ctx.fillRect(0, 0, W, H);
+
+        if (grainRef.current) {
+          ctx.globalCompositeOperation = 'overlay';
+          ctx.globalAlpha = 0.85 * intensity * alpha;
+          ctx.drawImage(grainRef.current, 0, 0, W, H);
+        }
+        ctx.restore();
+      } else if (s.filterMode === 'lightleak') {
+        ctx.save();
+        ctx.fillStyle = `rgba(38, 22, 16, ${0.12 * intensity})`;
+        ctx.fillRect(0, 0, W, H);
+
+        ctx.globalCompositeOperation = 'screen';
+        const leakLeft = ctx.createLinearGradient(0, H * 0.15, W * 0.65, H * 0.75);
+        leakLeft.addColorStop(0, `rgba(255, 94, 26, ${0.65 * intensity})`);
+        leakLeft.addColorStop(0.32, `rgba(255, 175, 64, ${0.35 * intensity})`);
+        leakLeft.addColorStop(0.7, 'rgba(255, 120, 50, 0)');
+        ctx.fillStyle = leakLeft;
+        ctx.fillRect(0, 0, W, H);
+
+        const leakRight = ctx.createRadialGradient(W * 0.95, H * 0.82, 10, W * 0.95, H * 0.82, W * 0.55);
+        leakRight.addColorStop(0, `rgba(255, 224, 130, ${0.48 * intensity})`);
+        leakRight.addColorStop(1, 'rgba(255, 160, 60, 0)');
+        ctx.fillStyle = leakRight;
+        ctx.fillRect(0, 0, W, H);
+
+        if (grainRef.current) {
+          ctx.globalCompositeOperation = 'overlay';
+          ctx.globalAlpha = 0.8 * intensity * alpha;
+          ctx.drawImage(grainRef.current, 0, 0, W, H);
+        }
+        ctx.restore();
+      } else if (s.filterMode === 'flare') {
+        ctx.save();
+        ctx.globalCompositeOperation = 'screen';
+        const sun = ctx.createRadialGradient(W * 0.18 + tx * 25, H * 0.12 + ty * 25, 10, W * 0.25, H * 0.18, W * 0.85);
+        sun.addColorStop(0, `rgba(255, 250, 230, ${0.72 * intensity})`);
+        sun.addColorStop(0.3, `rgba(255, 200, 120, ${0.36 * intensity})`);
+        sun.addColorStop(0.7, `rgba(255, 140, 90, ${0.12 * intensity})`);
+        sun.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = sun;
+        ctx.fillRect(0, 0, W, H);
+
+        ctx.fillStyle = `rgba(180, 230, 255, ${0.14 * intensity})`;
+        ctx.beginPath();
+        ctx.arc(W * 0.58 - tx * 18, H * 0.48 - ty * 18, 34, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = `rgba(255, 210, 150, ${0.18 * intensity})`;
+        ctx.beginPath();
+        ctx.arc(W * 0.72 - tx * 28, H * 0.62 - ty * 28, 52, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (grainRef.current) {
+          ctx.globalCompositeOperation = 'overlay';
+          ctx.globalAlpha = 0.65 * intensity * alpha;
+          ctx.drawImage(grainRef.current, 0, 0, W, H);
+        }
+        ctx.restore();
+      } else if (s.filterMode === 'digicam') {
+        ctx.save();
+        ctx.fillStyle = `rgba(20, 60, 105, ${0.14 * intensity})`;
+        ctx.fillRect(0, 0, W, H);
+        ctx.globalCompositeOperation = 'screen';
+        const ccdGlow = ctx.createRadialGradient(cx, focusY, 40, cx, focusY, W * 0.65);
+        ccdGlow.addColorStop(0, `rgba(210, 235, 255, ${0.22 * intensity})`);
+        ccdGlow.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = ccdGlow;
+        ctx.fillRect(0, 0, W, H);
+
+        if (grainRef.current) {
+          ctx.globalCompositeOperation = 'soft-light';
+          ctx.globalAlpha = 0.85 * intensity * alpha;
+          ctx.drawImage(grainRef.current, 0, 0, W, H);
+        }
+        ctx.restore();
+      } else if (s.filterMode === 'clear' && grainRef.current) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'soft-light';
+        ctx.globalAlpha = 0.28 * alpha;
+        ctx.drawImage(grainRef.current, 0, 0, W, H);
+        ctx.restore();
+      }
+
+      if (s.showStamp) {
+        const ledPalette = LED_COLORS[s.ledColor];
+        drawSevenSegmentText(ctx, s.dateText, cx, H - 78, 32, ledPalette);
       }
 
       ctx.restore();
     };
 
-    const drawParticles = (
+    const drawParticlesClipped = (
       ctx: CanvasRenderingContext2D,
       tiltX: number,
       tiltY: number,
+      mode: ParticleMode,
       clipCircle?: { cx: number; cy: number; r: number }
     ) => {
-      if (particleMode === 'none') return;
+      if (mode === 'none') return;
 
       ctx.save();
       if (clipCircle) {
@@ -881,7 +1101,7 @@ export function App() {
         ctx.globalAlpha = p.alpha;
         ctx.fillStyle = p.color;
         ctx.shadowColor = p.color;
-        ctx.shadowBlur = particleMode === 'snow' ? 4 : 10;
+        ctx.shadowBlur = mode === 'snow' ? 4 : 10;
         ctx.beginPath();
         ctx.arc(px, py, p.size, 0, Math.PI * 2);
         ctx.fill();
@@ -907,189 +1127,24 @@ export function App() {
       const tx = smoothTiltRef.current.x;
       const ty = smoothTiltRef.current.y;
 
-      const cx = W / 2;
-
-      // クロスフェード進行度計算（0.65秒かけて滑らかに切り替わる）
       let fadeAlpha = 1;
       if (prevIdxRef.current !== null && items[prevIdxRef.current]) {
         const elapsed = performance.now() - fadeStartTimeRef.current;
-        fadeAlpha = Math.min(1, elapsed / 650);
-        drawPhotoLayer(ctx, items[prevIdxRef.current], 1, tx, ty);
+        fadeAlpha = Math.min(1, elapsed / 600);
+        drawConfiguredPhotoFrame(ctx, items[prevIdxRef.current], 1, tx, ty, false);
         if (fadeAlpha >= 1) {
           prevIdxRef.current = null;
         }
       }
 
-      drawPhotoLayer(ctx, currentItem, fadeAlpha, tx, ty);
-
-      // ガラス表面反射・手持ち指・粒子レイヤー
-      if (lensMode === 'snowdome') {
-        const domeCy = Math.min(350, marbleCenterY);
-        const r = 224;
-        drawParticles(ctx, tx, ty, { cx, cy: domeCy, r: r - 2 });
-        drawParallaxCrystalLayer(ctx, cx, domeCy, r, tx, ty, true);
-      } else if (lensMode === 'marble') {
-        const mCy = marbleCenterY;
-        const r = 236;
-        drawParticles(ctx, tx, ty, { cx, cy: mCy, r: r - 2 });
-        drawParallaxCrystalLayer(ctx, cx, mCy, r, tx, ty, false);
-
-        if (handHold) {
-          drawPinchingFingers(ctx, cx, mCy, r);
-        }
-
-        const bottomFade = ctx.createLinearGradient(0, H - 150, 0, H);
-        bottomFade.addColorStop(0, 'rgba(0, 0, 0, 0)');
-        bottomFade.addColorStop(1, 'rgba(8, 10, 16, 0.48)');
-        ctx.fillStyle = bottomFade;
-        ctx.fillRect(0, H - 150, W, 150);
-      } else if (lensMode === 'inside') {
-        drawParticles(ctx, tx, ty);
-        drawPlanetariumDomeOverlay(ctx, W, H, tx, ty);
-      } else if (lensMode === 'planet') {
-        drawParticles(ctx, tx, ty);
-        const vig = ctx.createRadialGradient(cx, 330, 160, cx, 330, 380);
-        vig.addColorStop(0, 'rgba(0,0,0,0)');
-        vig.addColorStop(1, 'rgba(0,0,0,0.58)');
-        ctx.fillStyle = vig;
-        ctx.fillRect(0, 0, W, H);
-      }
-
-      // 光・質感フィルター
-      const intensity = lightIntensity / 100;
-      const focusY = lensMode === 'marble' ? marbleCenterY : 285;
-
-      if (filterMode === 'utsurun') {
-        ctx.save();
-        ctx.fillStyle = `rgba(16, 52, 34, ${0.14 * intensity})`;
-        ctx.fillRect(0, 0, W, H);
-
-        ctx.globalCompositeOperation = 'screen';
-        const flash = ctx.createRadialGradient(cx, focusY * 0.95, 20, cx, focusY * 0.95, W * 0.72);
-        flash.addColorStop(0, `rgba(255, 244, 224, ${0.34 * intensity})`);
-        flash.addColorStop(0.55, `rgba(255, 214, 170, ${0.12 * intensity})`);
-        flash.addColorStop(1, 'rgba(0, 0, 0, 0)');
-        ctx.fillStyle = flash;
-        ctx.fillRect(0, 0, W, H);
-
-        ctx.globalCompositeOperation = 'source-over';
-        const vig = ctx.createRadialGradient(cx, H / 2, W * 0.36, cx, H / 2, H * 0.7);
-        vig.addColorStop(0, 'rgba(0,0,0,0)');
-        vig.addColorStop(1, `rgba(0,0,0,${0.36 * intensity})`);
-        ctx.fillStyle = vig;
-        ctx.fillRect(0, 0, W, H);
-
-        if (grainRef.current) {
-          ctx.globalCompositeOperation = 'overlay';
-          ctx.globalAlpha = 0.85 * intensity;
-          ctx.drawImage(grainRef.current, 0, 0, W, H);
-        }
-        ctx.restore();
-      } else if (filterMode === 'lightleak') {
-        ctx.save();
-        ctx.fillStyle = `rgba(38, 22, 16, ${0.12 * intensity})`;
-        ctx.fillRect(0, 0, W, H);
-
-        ctx.globalCompositeOperation = 'screen';
-        const leakLeft = ctx.createLinearGradient(0, H * 0.15, W * 0.65, H * 0.75);
-        leakLeft.addColorStop(0, `rgba(255, 94, 26, ${0.65 * intensity})`);
-        leakLeft.addColorStop(0.32, `rgba(255, 175, 64, ${0.35 * intensity})`);
-        leakLeft.addColorStop(0.7, 'rgba(255, 120, 50, 0)');
-        ctx.fillStyle = leakLeft;
-        ctx.fillRect(0, 0, W, H);
-
-        const leakRight = ctx.createRadialGradient(W * 0.95, H * 0.82, 10, W * 0.95, H * 0.82, W * 0.55);
-        leakRight.addColorStop(0, `rgba(255, 224, 130, ${0.48 * intensity})`);
-        leakRight.addColorStop(1, 'rgba(255, 160, 60, 0)');
-        ctx.fillStyle = leakRight;
-        ctx.fillRect(0, 0, W, H);
-
-        if (grainRef.current) {
-          ctx.globalCompositeOperation = 'overlay';
-          ctx.globalAlpha = 0.8 * intensity;
-          ctx.drawImage(grainRef.current, 0, 0, W, H);
-        }
-        ctx.restore();
-      } else if (filterMode === 'flare') {
-        ctx.save();
-        ctx.globalCompositeOperation = 'screen';
-        const sun = ctx.createRadialGradient(W * 0.18 + tx * 25, H * 0.12 + ty * 25, 10, W * 0.25, H * 0.18, W * 0.85);
-        sun.addColorStop(0, `rgba(255, 250, 230, ${0.72 * intensity})`);
-        sun.addColorStop(0.3, `rgba(255, 200, 120, ${0.36 * intensity})`);
-        sun.addColorStop(0.7, `rgba(255, 140, 90, ${0.12 * intensity})`);
-        sun.addColorStop(1, 'rgba(0, 0, 0, 0)');
-        ctx.fillStyle = sun;
-        ctx.fillRect(0, 0, W, H);
-
-        ctx.fillStyle = `rgba(180, 230, 255, ${0.14 * intensity})`;
-        ctx.beginPath();
-        ctx.arc(W * 0.58 - tx * 18, H * 0.48 - ty * 18, 34, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.fillStyle = `rgba(255, 210, 150, ${0.18 * intensity})`;
-        ctx.beginPath();
-        ctx.arc(W * 0.72 - tx * 28, H * 0.62 - ty * 28, 52, 0, Math.PI * 2);
-        ctx.fill();
-
-        if (grainRef.current) {
-          ctx.globalCompositeOperation = 'overlay';
-          ctx.globalAlpha = 0.65 * intensity;
-          ctx.drawImage(grainRef.current, 0, 0, W, H);
-        }
-        ctx.restore();
-      } else if (filterMode === 'digicam') {
-        ctx.save();
-        ctx.fillStyle = `rgba(20, 60, 105, ${0.14 * intensity})`;
-        ctx.fillRect(0, 0, W, H);
-        ctx.globalCompositeOperation = 'screen';
-        const ccdGlow = ctx.createRadialGradient(cx, focusY, 40, cx, focusY, W * 0.65);
-        ccdGlow.addColorStop(0, `rgba(210, 235, 255, ${0.22 * intensity})`);
-        ccdGlow.addColorStop(1, 'rgba(0,0,0,0)');
-        ctx.fillStyle = ccdGlow;
-        ctx.fillRect(0, 0, W, H);
-
-        if (grainRef.current) {
-          ctx.globalCompositeOperation = 'soft-light';
-          ctx.globalAlpha = 0.85 * intensity;
-          ctx.drawImage(grainRef.current, 0, 0, W, H);
-        }
-        ctx.restore();
-      } else if (filterMode === 'clear' && grainRef.current) {
-        ctx.save();
-        ctx.globalCompositeOperation = 'soft-light';
-        ctx.globalAlpha = 0.28;
-        ctx.drawImage(grainRef.current, 0, 0, W, H);
-        ctx.restore();
-      }
-
-      if (showStamp) {
-        const ledPalette = LED_COLORS[ledColor];
-        drawSevenSegmentText(ctx, dateText, cx, H - 78, 32, ledPalette);
-      }
+      drawConfiguredPhotoFrame(ctx, currentItem, fadeAlpha, tx, ty, true);
 
       animId = requestAnimationFrame(render);
     };
 
     animId = requestAnimationFrame(render);
     return () => cancelAnimationFrame(animId);
-  }, [
-    lensMode,
-    particleMode,
-    filterMode,
-    marbleInvert,
-    handHold,
-    marbleCenterY,
-    bgStyle,
-    hasCustomBg,
-    bgBlur,
-    planetZoom,
-    planetAngle,
-    lightIntensity,
-    dateText,
-    plateText,
-    ledColor,
-    showStamp,
-  ]);
+  }, [hasCustomBg]);
 
   const handleDownloadImage = () => {
     const canvas = canvasRef.current;
@@ -1104,7 +1159,6 @@ export function App() {
     link.click();
   };
 
-  // 複数枚なら10秒スライドショー動画、1枚なら5秒動画を録画して保存
   const handleRecordVideo = () => {
     const canvas = canvasRef.current;
     if (!canvas || isRecording) return;
@@ -1121,12 +1175,11 @@ export function App() {
     setIsRecording(true);
     setRecordProgress(0);
 
-    // 複数枚の場合は1枚目から順番に均等間隔で切り替える
     if (isMulti) {
       currentIdxRef.current = 0;
       prevIdxRef.current = null;
       setCurrentPhotoIdx(0);
-      setDateText(photoItemsRef.current[0].dateStr);
+      syncStatesFromSettings(photoItemsRef.current[0].settings);
     }
 
     triggerShakeEffect(1.2);
@@ -1157,7 +1210,7 @@ export function App() {
         const expectedStep = Math.min(totalItems - 1, Math.floor(elapsed / intervalPerPhoto));
         if (expectedStep > stepIndex) {
           stepIndex = expectedStep;
-          switchToPhotoIndex(stepIndex);
+          switchToPhotoIndex(stepIndex, false);
         }
       }
     }, 100);
@@ -1189,6 +1242,7 @@ export function App() {
   return (
     <div
       style={{
+        width: '100%',
         maxWidth: '410px',
         margin: '0 auto',
         height: '100dvh',
@@ -1197,25 +1251,36 @@ export function App() {
         backgroundColor: '#161618',
         color: '#f5f5f7',
         fontFamily: '"DotGothic16", sans-serif',
-        padding: '6px 10px 10px',
+        padding: '6px 8px 8px',
         boxSizing: 'border-box',
         display: 'flex',
         flexDirection: 'column',
         justifyContent: 'space-between',
-        gap: '6px',
+        gap: '5px',
       }}
     >
       {/* 1. 極薄ヘッダー */}
-      <header style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px', flexShrink: 0 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+      <header
+        style={{
+          width: '100%',
+          minWidth: 0,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '4px',
+          flexShrink: 0,
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '4px', minWidth: 0 }}>
           <span
             style={{
               fontFamily: '"Orbitron", sans-serif',
               fontWeight: 800,
-              fontSize: '13px',
-              letterSpacing: '0.03em',
+              fontSize: '12px',
+              letterSpacing: '0.02em',
               color: '#FFFCE6',
               textShadow: '0 0 8px rgba(255, 240, 160, 0.5)',
+              whiteSpace: 'nowrap',
             }}
           >
             GLASS CAM
@@ -1239,22 +1304,21 @@ export function App() {
           </TsumButton>
         </div>
 
-        <div style={{ display: 'flex', gap: '5px', paddingBottom: '2px' }}>
+        <div style={{ display: 'flex', gap: '4px', paddingBottom: '2px', alignItems: 'center', flexShrink: 0 }}>
           <TsumButton
             variant="orange"
             onClick={() => cameraInputRef.current?.click()}
-            style={{ padding: '4px 9px', fontSize: '11px', borderRadius: '14px' }}
+            style={{ padding: '4px 8px', fontSize: '11px', borderRadius: '14px', whiteSpace: 'nowrap' }}
           >
             📸 撮影
           </TsumButton>
 
-          {/* 1枚でも複数枚（最大10枚）でも選択可能 */}
           <TsumButton
             variant="dark"
             onClick={() => albumInputRef.current?.click()}
-            style={{ padding: '4px 9px', fontSize: '11px', borderRadius: '14px' }}
+            style={{ padding: '4px 8px', fontSize: '11px', borderRadius: '14px', whiteSpace: 'nowrap' }}
           >
-            {photoCount > 1 ? `🖼️ ${currentPhotoIdx + 1}/${photoCount}枚` : '🖼️ 複数/選択'}
+            {photoCount > 1 ? `🖼️ ${currentPhotoIdx + 1}/${photoCount}枚目` : '🖼️ 複数/選択'}
           </TsumButton>
         </div>
 
@@ -1283,11 +1347,36 @@ export function App() {
         />
       </header>
 
-      {/* 2. 最大化されたメインプレビュー（指で上下ドラッグしてビー玉移動可能） */}
+      {/* 複数枚選択中のみ表示されるストーリーズ風インジケーター */}
+      {photoCount > 1 && (
+        <div style={{ width: '100%', display: 'flex', gap: '4px', padding: '0 2px', flexShrink: 0 }}>
+          {Array.from({ length: photoCount }).map((_, idx) => (
+            <button
+              key={idx}
+              type="button"
+              onClick={() => switchToPhotoIndex(idx, true)}
+              aria-label={`${idx + 1}枚目に切り替え`}
+              style={{
+                flex: 1,
+                height: '4px',
+                borderRadius: '2px',
+                border: 'none',
+                padding: 0,
+                cursor: 'pointer',
+                backgroundColor: idx === currentPhotoIdx ? '#FF9F1C' : '#3a3a3f',
+                transition: 'background-color 0.2s ease',
+              }}
+            />
+          ))}
+        </div>
+      )}
+
+      {/* 2. 最大化されたメインプレビュー（1画面内に確実に収める） */}
       <div
         style={{
-          flex: 1,
+          flex: '1 1 0%',
           minHeight: 0,
+          overflow: 'hidden',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
@@ -1307,14 +1396,15 @@ export function App() {
             maxHeight: '100%',
             maxWidth: '100%',
             width: 'auto',
-            height: 'auto',
+            height: '100%',
+            objectFit: 'contain',
             aspectRatio: '4 / 5',
             borderRadius: '12px',
             border: '1.5px solid #323236',
             boxShadow: '0 6px 20px rgba(0,0,0,0.5)',
             display: 'block',
             touchAction: 'none',
-            cursor: 'grab',
+            cursor: 'pointer',
           }}
         />
       </div>
@@ -1322,28 +1412,32 @@ export function App() {
       {/* 3. 操作デッキ */}
       <div
         style={{
+          width: '100%',
+          minWidth: 0,
           backgroundColor: '#222225',
           borderRadius: '14px',
-          padding: '6px 8px',
+          padding: '5px 7px',
           border: '1px solid #38383d',
           boxShadow: '0 -2px 12px rgba(0,0,0,0.35)',
           flexShrink: 0,
           display: 'flex',
           flexDirection: 'column',
-          gap: '5px',
+          gap: '4px',
         }}
       >
-        {/* 昼・夜自動認識や録画進行状況などのスリム通知バー */}
         {(statusBanner || isRecording) && (
           <div
             style={{
               backgroundColor: '#18181b',
               borderRadius: '8px',
-              padding: '3px 8px',
+              padding: '3px 6px',
               fontSize: '10px',
               color: '#FF9F1C',
               textAlign: 'center',
               border: '1px solid #2e2e33',
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
             }}
           >
             {isRecording
@@ -1352,22 +1446,22 @@ export function App() {
           </div>
         )}
 
-        {/* サブドロワー①：文字入力（台座プレート文字 ＆ デジタル日付） */}
+        {/* サブドロワー①：文字入力 */}
         {openDrawer === 'text' && (
           <div
             style={{
               backgroundColor: '#18181b',
               borderRadius: '10px',
-              padding: '7px 8px',
+              padding: '6px 7px',
               border: '1px solid #2e2e33',
               display: 'flex',
               flexDirection: 'column',
-              gap: '5px',
+              gap: '4px',
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <span style={{ fontSize: '10px', color: '#FF9F1C' }}>
-                ✍️ {lensMode === 'snowdome' ? '台座プレート＆日付の文字' : '日付スタンプ設定'}
+                ✍️ {photoCount > 1 ? `${currentPhotoIdx + 1}枚目の文字設定` : '台座プレート＆日付の文字'}
               </span>
               <button
                 type="button"
@@ -1397,7 +1491,7 @@ export function App() {
                 style={{
                   flex: 1,
                   minWidth: 0,
-                  padding: '5px 8px',
+                  padding: '4px 8px',
                   borderRadius: '8px',
                   border: '1px solid #52525b',
                   backgroundColor: '#121214',
@@ -1418,7 +1512,7 @@ export function App() {
                 style={{
                   flex: 1,
                   minWidth: 0,
-                  padding: '5px 8px',
+                  padding: '4px 8px',
                   borderRadius: '8px',
                   border: '1px solid #3f3f46',
                   backgroundColor: '#121214',
@@ -1430,7 +1524,7 @@ export function App() {
               <TsumButton
                 selected={showStamp}
                 onClick={() => setShowStamp(!showStamp)}
-                style={{ padding: '5px 9px', fontSize: '10px', borderRadius: '8px' }}
+                style={{ padding: '4px 8px', fontSize: '10px', borderRadius: '8px', whiteSpace: 'nowrap' }}
               >
                 {showStamp ? '日付ON' : 'OFF'}
               </TsumButton>
@@ -1456,15 +1550,17 @@ export function App() {
             style={{
               backgroundColor: '#18181b',
               borderRadius: '10px',
-              padding: '7px 8px',
+              padding: '6px 7px',
               border: '1px solid #2e2e33',
               display: 'flex',
               flexDirection: 'column',
-              gap: '6px',
+              gap: '5px',
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <span style={{ fontSize: '10px', color: '#FF9F1C' }}>🎛️ こだわり調整</span>
+              <span style={{ fontSize: '10px', color: '#FF9F1C' }}>
+                🎛️ {photoCount > 1 ? `${currentPhotoIdx + 1}枚目のこだわり調整` : 'こだわり調整'}
+              </span>
               <button
                 type="button"
                 onClick={() => setOpenDrawer('none')}
@@ -1485,7 +1581,7 @@ export function App() {
             <SlideOptionGroup items={TWEAK_TABS} value={tweakTab} onChange={setTweakTab} columns={3} compact />
 
             {tweakTab === 'main' && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                 <SlideOptionGroup
                   items={LENS_OPTIONS}
                   value={lensMode}
@@ -1587,7 +1683,7 @@ export function App() {
             )}
 
             {tweakTab === 'filter' && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                 <SlideOptionGroup
                   items={FILTER_OPTIONS}
                   value={filterMode}
@@ -1610,7 +1706,7 @@ export function App() {
                       max={100}
                       value={lightIntensity}
                       onChange={(e) => setLightIntensity(Number(e.target.value))}
-                      style={{ flex: 1, accentColor: '#FF9F1C', cursor: 'pointer', height: '14px' }}
+                      style={{ flex: 1, minWidth: 0, accentColor: '#FF9F1C', cursor: 'pointer', height: '14px' }}
                     />
                   </div>
                 )}
@@ -1627,21 +1723,21 @@ export function App() {
           />
         )}
 
-        {/* 高さ固定の「ピント／広さ」＆「↕ 中身位置／↻ 回転」スライダーバー */}
+        {/* 高さ固定のスライダーバー */}
         <div
           style={{
             backgroundColor: '#18181b',
             borderRadius: '9px',
-            padding: '4px 8px',
+            padding: '4px 7px',
             border: '1px solid #2e2e33',
             display: 'grid',
-            gridTemplateColumns: '1fr 1fr',
-            gap: '8px',
+            gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)',
+            gap: '6px',
           }}
         >
           {lensMode === 'planet' ? (
             <>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '4px', minWidth: 0 }}>
                 <span style={{ fontSize: '10px', color: '#aeaeb2', whiteSpace: 'nowrap' }}>
                   🌍 広さ:{Math.round(planetZoom * 100)}%
                 </span>
@@ -1655,7 +1751,7 @@ export function App() {
                 />
               </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '4px', minWidth: 0 }}>
                 <span style={{ fontSize: '10px', color: '#aeaeb2', whiteSpace: 'nowrap' }}>
                   ↻ 回転
                 </span>
@@ -1671,7 +1767,7 @@ export function App() {
             </>
           ) : (
             <>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '4px', minWidth: 0 }}>
                 <span style={{ fontSize: '10px', color: '#aeaeb2', whiteSpace: 'nowrap' }}>
                   {lensMode === 'inside' ? '🌌 発光' : `ピント:${bgStyle === 'dark' ? '暗' : bgBlur}`}
                 </span>
@@ -1693,7 +1789,7 @@ export function App() {
                 />
               </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '4px', minWidth: 0 }}>
                 <span style={{ fontSize: '10px', color: '#aeaeb2', whiteSpace: 'nowrap' }}>
                   ↕ 中身
                 </span>
@@ -1711,12 +1807,19 @@ export function App() {
         </div>
 
         {/* サブ機能バー */}
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1.15fr', gap: '5px', paddingBottom: '2px' }}>
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.15fr)',
+            gap: '4px',
+            paddingBottom: '2px',
+          }}
+        >
           <TsumButton
             variant="dark"
             selected={activePresetId === 'random'}
             onClick={handleRandomizeStyle}
-            style={{ padding: '5px 4px', borderRadius: '10px', fontSize: '11px' }}
+            style={{ padding: '5px 2px', borderRadius: '10px', fontSize: '10px' }}
           >
             🎲 おまかせ
           </TsumButton>
@@ -1725,7 +1828,7 @@ export function App() {
             variant="dark"
             selected={openDrawer === 'text'}
             onClick={() => toggleDrawer('text')}
-            style={{ padding: '5px 4px', borderRadius: '10px', fontSize: '11px' }}
+            style={{ padding: '5px 2px', borderRadius: '10px', fontSize: '10px' }}
           >
             ✍️ 文字 {openDrawer === 'text' ? '▼' : ''}
           </TsumButton>
@@ -1734,18 +1837,25 @@ export function App() {
             variant="dark"
             selected={openDrawer === 'tweak'}
             onClick={() => toggleDrawer('tweak')}
-            style={{ padding: '5px 4px', borderRadius: '10px', fontSize: '11px' }}
+            style={{ padding: '5px 2px', borderRadius: '10px', fontSize: '10px' }}
           >
-            🎛️ こだわり調整 {openDrawer === 'tweak' ? '▼' : ''}
+            🎛️ こだわり {openDrawer === 'tweak' ? '▼' : ''}
           </TsumButton>
         </div>
 
-        {/* シャッター・保存バー（複数枚選択時は自動で10秒スライド動画ボタンに変化） */}
-        <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1.15fr', gap: '6px', paddingBottom: '2px' }}>
+        {/* シャッター・保存バー */}
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'minmax(0, 1.2fr) minmax(0, 1.15fr)',
+            gap: '5px',
+            paddingBottom: '2px',
+          }}
+        >
           <TsumButton
             variant="orange"
             onClick={handleDownloadImage}
-            style={{ padding: '8px 6px', borderRadius: '16px', fontSize: '12px' }}
+            style={{ padding: '7px 4px', borderRadius: '15px', fontSize: '12px' }}
           >
             📸 写真に保存
           </TsumButton>
@@ -1754,7 +1864,7 @@ export function App() {
             variant="blue"
             disabled={isRecording}
             onClick={handleRecordVideo}
-            style={{ padding: '8px 6px', borderRadius: '16px', fontSize: '11px' }}
+            style={{ padding: '7px 4px', borderRadius: '15px', fontSize: '11px' }}
           >
             {isRecording
               ? `🔴 録画中 ${recordProgress}%`

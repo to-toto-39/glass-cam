@@ -73,6 +73,8 @@ export function TsumButton({
       onClick={onClick}
       style={{
         position: 'relative',
+        minWidth: 0,
+        boxSizing: 'border-box',
         background: palette.bg,
         color: palette.textColor,
         border: `1.5px solid ${palette.borderColor}`,
@@ -113,6 +115,8 @@ export function TsumButton({
           alignItems: 'center',
           justifyContent: 'center',
           width: '100%',
+          minWidth: 0,
+          overflow: 'hidden',
         }}
       >
         {children}
@@ -182,11 +186,13 @@ export function SlideOptionGroup<T extends string>({
       }}
       style={{
         display: 'grid',
-        gridTemplateColumns: `repeat(${columns}, 1fr)`,
-        gap: '6px',
+        gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
+        gap: '5px',
+        width: '100%',
+        minWidth: 0,
         touchAction: 'none',
         userSelect: 'none',
-        paddingBottom: '4px',
+        paddingBottom: '3px',
       }}
     >
       {items.map((item) => {
@@ -199,29 +205,36 @@ export function SlideOptionGroup<T extends string>({
             selected={selected}
             pressedOverride={isFingerOver}
             style={{
-              padding: compact ? '7px 3px' : '9px 3px',
-              borderRadius: compact ? '11px' : '14px',
+              width: '100%',
+              padding: compact ? '6px 2px' : '8px 2px',
+              borderRadius: compact ? '10px' : '13px',
             }}
           >
             {item.icon && (
-              <span style={{ fontSize: columns >= 5 ? '16px' : '19px', lineHeight: 1.15 }}>{item.icon}</span>
+              <span style={{ fontSize: columns >= 5 ? '15px' : '17px', lineHeight: 1.1 }}>{item.icon}</span>
             )}
             <span
               style={{
-                fontSize: columns >= 5 ? '10px' : '11px',
-                marginTop: item.icon ? '2px' : 0,
+                fontSize: columns >= 5 ? '9px' : '10px',
+                marginTop: item.icon ? '1px' : 0,
                 display: 'flex',
                 alignItems: 'center',
-                gap: '4px',
+                justifyContent: 'center',
+                gap: '3px',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                maxWidth: '100%',
                 color: item.colorDot && !selected ? item.colorDot : undefined,
               }}
             >
               {item.colorDot && (
                 <span
                   style={{
-                    width: '8px',
-                    height: '8px',
+                    width: '7px',
+                    height: '7px',
                     borderRadius: '50%',
+                    flexShrink: 0,
                     backgroundColor: item.colorDot,
                     border: '1px solid rgba(0,0,0,0.4)',
                   }}
