@@ -81,6 +81,7 @@ type PhotoItem = {
 };
 
 const MAX_PHOTOS = 30;
+const INTRO_DURATION_MS = 1600; // 冒頭1枚目のピント送りをじっくり見せる長さ（1.6秒）
 
 const TWEAK_TABS: { id: TweakSubTab; label: string }[] = [
   { id: 'main', label: 'メイン' },
@@ -88,7 +89,7 @@ const TWEAK_TABS: { id: TweakSubTab; label: string }[] = [
   { id: 'filter', label: 'フィルター' },
 ];
 
-const SETTINGS_STORAGE_KEY = 'glass-cam-settings-v6';
+const SETTINGS_STORAGE_KEY = 'glass-cam-settings-v7';
 
 type SavedSettings = {
   activePresetId: string;
@@ -139,7 +140,7 @@ function loadInitialSettings(): SavedSettings {
     videoDurationId: '5',
     transitionStyle: 'af_bounce',
     introHook: true,
-    beatSyncAudio: true,
+    beatSyncAudio: false, // 初期設定は音ハメ録画OFF
     showWatermark: true,
   };
 
@@ -686,8 +687,9 @@ export function App() {
       initParticles(first.settings.particleMode, first.settings.particleMode !== 'none', first.colors);
 
       if (showNotice) {
+        const styleName = first.isNight ? '思い出ドーム' : 'クリア玉';
         if (items.length > 1) {
-          showBanner(`👈 左右タップで切替・指なぞりで位置＆ピンチでピント（${items.length}枚） 👉`, 3400);
+          showBanner(`✨ ${items.length}枚を「${styleName}」で統一セット（左右タップで個別変更可）`, 3200);
         } else {
           showBanner(
             first.isNight ? '🌙 夜景を認識 → 思い出ドームに設定' : '☀️ 昼の景色を認識 → クリア玉に設定',
@@ -729,7 +731,9 @@ export function App() {
     [initParticles, syncStatesFromSettings]
   );
 
-  // テスト再生（冒頭のピント送りからスタートし、選択したテンポで連続切替を確認）
+  const previewTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  // テスト再生（冒頭の1.6秒ピント送りからスタートし、選択したテンポで連続切替を確認）
   useEffect(() => {
     if (!isPreviewPlaying || photoCount <= 1 || isRecording) return;
     const intervalMs = Math.max(130, Math.round(currentSpeedSec * 1000));
@@ -743,11 +747,11 @@ export function App() {
       () => {
         const timer = setInterval(() => {
           step += 1;
-          switchToPhotoIndex(currentIdxRef.current + 1, true, step);
+          switchToPhotoIndex(currentIdxRef.current + 1, beatSyncAudio, step);
         }, intervalMs);
         previewTimerRef.current = timer;
       },
-      introHook ? 850 : 0
+      introHook ? INTRO_DURATION_MS : 0
     );
 
     return () => {
@@ -757,9 +761,7 @@ export function App() {
         previewTimerRef.current = null;
       }
     };
-  }, [isPreviewPlaying, photoCount, isRecording, currentSpeedSec, introHook, switchToPhotoIndex]);
-
-  const previewTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  }, [isPreviewPlaying, photoCount, isRecording, currentSpeedSec, introHook, beatSyncAudio, switchToPhotoIndex]);
 
   useEffect(() => {
     const item = photoItemsRef.current[currentIdxRef.current];
@@ -934,11 +936,11 @@ export function App() {
 
     if (photoItemsRef.current.length > 1) {
       if (canvasX < 185) {
-        switchToPhotoIndex(currentIdxRef.current - 1, true, currentIdxRef.current);
+        switchToPhotoIndex(currentIdxRef.current - 1, beatSyncAudio, currentIdxRef.current);
         return;
       }
       if (canvasX > 415) {
-        switchToPhotoIndex(currentIdxRef.current + 1, true, currentIdxRef.current + 1);
+        switchToPhotoIndex(currentIdxRef.current + 1, beatSyncAudio, currentIdxRef.current + 1);
         return;
       }
     }
@@ -1023,6 +1025,7 @@ export function App() {
     }
   }, [attachMotionListeners]);
 
+  // 複数枚選択時は「1枚目のモデル形式（スタイル）」を全枚数に統一適用し、編集なしでも綺麗に揃うようにする
   const handleMainFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const fileList = e.target.files;
     if (!fileList || fileList.length === 0) return;
@@ -1034,15 +1037,15 @@ export function App() {
 
     const customBg = hasCustomBgRef.current ? customBgImageRef.current : null;
 
-    const loadedItems = await Promise.all(
+    const loadedImages = await Promise.all(
       files.map(
         (file) =>
-          new Promise<PhotoItem | null>((resolve) => {
+          new Promise<{ img: HTMLImageElement; dateStr: string } | null>((resolve) => {
             const reader = new FileReader();
             reader.onload = () => {
               const img = new Image();
               img.onload = () => {
-                resolve(buildPhotoItem(img, formatFileDate(file.lastModified), plateText, customBg));
+                resolve({ img, dateStr: formatFileDate(file.lastModified) });
               };
               img.onerror = () => resolve(null);
               img.src = reader.result as string;
@@ -1053,9 +1056,29 @@ export function App() {
       )
     );
 
-    const validItems = loadedItems.filter((it): it is PhotoItem => it !== null);
-    if (validItems.length > 0) {
-      applyPhotoList(validItems, true);
+    const validLoaded = loadedImages.filter(
+      (it): it is { img: HTMLImageElement; dateStr: string } => it !== null
+    );
+
+    if (validLoaded.length > 0) {
+      // 1枚目の昼・夜を判定して基準のモデル形式（クリア玉 or 思い出ドーム）を決定
+      const firstIsNight = detectImageIsNight(validLoaded[0].img);
+      const basePresetSettings = createAutoSettingsForPhoto(
+        firstIsNight,
+        validLoaded[0].dateStr,
+        plateText
+      );
+
+      // 全写真をその統一モデル形式でセットアップ（各写真の日付だけは個別に保持）
+      const unifiedItems = validLoaded.map(({ img, dateStr }) => {
+        const itemSettings: PhotoSettings = {
+          ...basePresetSettings,
+          dateText: dateStr,
+        };
+        return buildPhotoItem(img, dateStr, plateText, customBg, itemSettings);
+      });
+
+      applyPhotoList(unifiedItems, true);
       soundEngine.playGlassShake(0.9);
     }
     e.target.value = '';
@@ -1093,15 +1116,13 @@ export function App() {
 
   // ==========================================
   // メインCanvasアニメーション
-  // ・冒頭0.85秒：映画・一眼レフ風のピント送り（ラックフォーカス）
-  // ・切り替え時：暗転ゼロのAFピント合焦バウンス（1.045x -> 1.00x）
+  // ・冒頭1.6秒：奥の景色から手前のビー玉へじっくりピントが移るラックフォーカス演出
   // ==========================================
   useEffect(() => {
     let animId: number;
     const W = 600;
     const H = 750;
 
-    // introProgress: 0.0（奥の風景にピント・手前のビー玉は大きくボケ）-> 1.0（奥がボケてビー玉にくっきり合焦）
     const drawConfiguredPhotoFrame = (
       ctx: CanvasRenderingContext2D,
       item: PhotoItem,
@@ -1121,7 +1142,6 @@ export function App() {
       const cx = W / 2;
       const focusY = s.lensMode === 'marble' ? s.marbleCenterY : 285;
 
-      // AFバウンスの微かなズーム適用（ピント面を中心に1.045 -> 1.000にスッと収束）
       if (afBounceScale !== 1) {
         ctx.translate(cx, focusY);
         ctx.scale(afBounceScale, afBounceScale);
@@ -1130,9 +1150,8 @@ export function App() {
 
       const activeBg = hasCustomBg && customBgImageRef.current ? customBgImageRef.current : item.source;
 
-      // ピント送りのボケ量計算：開始時は背景がくっきり(0px)で手前が大きくボケ(26px)、徐々にピントが入れ替わる
       const effectiveBgBlur = s.bgBlur * introProgress;
-      const foregroundBokeh = (1 - introProgress) * 26;
+      const foregroundBokeh = (1 - introProgress) * 28;
 
       if (s.lensMode === 'snowdome') {
         const domeCy = Math.min(350, s.marbleCenterY);
@@ -1188,14 +1207,12 @@ export function App() {
         const mCy = s.marbleCenterY;
         const r = 236;
 
-        // 1. 背景（ピント送り開始時は風景にくっきりピントが合っている）
         if (s.bgStyle === 'photo') {
           drawBlurredPhotoBackdrop(ctx, activeBg, W, H, effectiveBgBlur, 1 - 0.04 * introProgress, tx, ty);
         } else {
           drawAmbientGlassBackdrop(ctx, W, H, mCy, item.colors, tx, ty);
         }
 
-        // 2. ボケた玉ボケ光を纏ったハレーション
         ctx.save();
         ctx.globalCompositeOperation = 'screen';
         const halo = ctx.createRadialGradient(cx, mCy, r * 0.82, cx, mCy, r * (1.18 + (1 - introProgress) * 0.14));
@@ -1208,7 +1225,6 @@ export function App() {
         ctx.fill();
         ctx.restore();
 
-        // 3. 手前のビー玉（ピント送り開始時は大きな丸ボケ玉からスーッとピントが合う）
         const sphere = s.marbleInvert ? item.sphereInvert : item.sphereNormal;
         ctx.save();
         ctx.beginPath();
@@ -1490,12 +1506,13 @@ export function App() {
       const tx = smoothTiltRef.current.x;
       const ty = smoothTiltRef.current.y;
 
-      // 冒頭0.85秒のラックフォーカス（ピント送り）進行度
+      // 冒頭1.6秒のピント送り：前半1.15秒でゆっくりピントが移り、後半0.45秒はピントが合った状態で余韻を見せる
       let introProgress = 1;
       if (introStartRef.current !== null) {
-        const rawT = Math.min(1, (performance.now() - introStartRef.current) / 850);
-        introProgress = 1 - Math.pow(1 - rawT, 2.6);
-        if (rawT >= 1) {
+        const elapsedIntro = performance.now() - introStartRef.current;
+        const focusMoveT = Math.min(1, elapsedIntro / 1150);
+        introProgress = 1 - Math.pow(1 - focusMoveT, 2.2);
+        if (elapsedIntro >= INTRO_DURATION_MS) {
           introStartRef.current = null;
         }
       }
@@ -1509,7 +1526,6 @@ export function App() {
         transProgress = Math.min(1, elapsed / transDur);
 
         if (transStyle === 'af_bounce') {
-          // 暗転ゼロ：切り替わった瞬間に1.045倍にキュッと寄ってピントが合うAF合焦バウンス
           const afScale = 1 + 0.045 * Math.pow(1 - transProgress, 2.4);
           drawConfiguredPhotoFrame(ctx, currentItem, 1, tx, ty, true, introProgress, afScale);
         } else if (transStyle === 'flip') {
@@ -1532,7 +1548,6 @@ export function App() {
           ctx.restore();
           drawTransitionOverlay(ctx, W, H, transProgress, 'flip');
         } else {
-          // 滑らか切替（フラッシュなし・目に優しいクロスフェード）
           drawConfiguredPhotoFrame(ctx, items[prevIdxRef.current], 1, tx, ty, false, introProgress, 1);
           drawConfiguredPhotoFrame(ctx, currentItem, transProgress, tx, ty, true, introProgress, 1);
         }
@@ -1619,7 +1634,7 @@ export function App() {
       syncStatesFromSettings(photoItemsRef.current[0].settings);
     }
 
-    // 冒頭0.85秒のピント送り（ラックフォーカス）を起動
+    // 冒頭1.6秒のピント送り演出を起動
     if (introHook) {
       introStartRef.current = performance.now();
     } else {
@@ -1657,7 +1672,8 @@ export function App() {
     };
 
     const startTime = performance.now();
-    const hookDelayMs = introHook && isMulti && durationMs >= 2500 ? 850 : 0;
+    // 1枚目のピント送り演出を1.6秒間じっくり見せたあと、2枚目以降の切り替えを始める
+    const hookDelayMs = introHook && isMulti && durationMs >= 2600 ? INTRO_DURATION_MS : 0;
     let stepCount = 0;
 
     const progressTimer = setInterval(() => {
@@ -1827,7 +1843,7 @@ export function App() {
               type="button"
               onClick={() => {
                 setIsPreviewPlaying(false);
-                switchToPhotoIndex(idx, true, idx);
+                switchToPhotoIndex(idx, beatSyncAudio, idx);
               }}
               aria-label={`${idx + 1}枚目に切り替え`}
               style={{
@@ -2019,7 +2035,7 @@ export function App() {
           </div>
         )}
 
-        {/* サブドロワー②：動画＆演出設定（ピント送り冒頭 ＆ AFバウンス切替） */}
+        {/* サブドロワー②：動画＆演出設定 */}
         {openDrawer === 'video' && (
           <div
             style={{
@@ -2075,7 +2091,7 @@ export function App() {
               onChange={(v) => {
                 setTransitionStyle(v);
                 if (photoItemsRef.current.length > 1) {
-                  switchToPhotoIndex(currentIdxRef.current + 1, true, 0);
+                  switchToPhotoIndex(currentIdxRef.current + 1, beatSyncAudio, 0);
                 }
               }}
               columns={3}
@@ -2548,7 +2564,7 @@ export function App() {
             }}
           >
             <p style={{ margin: 0, fontSize: '13px', color: '#FFFCE6' }}>
-              音ハメ動画が完成しました！
+              動画が完成しました！
               <br />
               <span style={{ fontSize: '11px', color: '#aeaeb2' }}>
                 下のボタンを押して「ビデオを保存」を選ぶと写真フォルダに入ります
@@ -2560,6 +2576,7 @@ export function App() {
               controls
               autoPlay
               loop
+              muted={!beatSyncAudio}
               playsInline
               style={{
                 width: '100%',
