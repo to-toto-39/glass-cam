@@ -1,4 +1,4 @@
-import type { BaseStyle } from '../types';
+import type { BaseStyle, TransitionStyleId } from '../types';
 
 // ==========================================
 // 1. 7セグメントLEDデジタル時計描画
@@ -160,7 +160,6 @@ export function createDefaultSampleImage(): HTMLCanvasElement {
   c.height = 800;
   const ctx = c.getContext('2d')!;
 
-  // 昼の爽やかな青空と海・緑の風景サンプル
   const sky = ctx.createLinearGradient(0, 0, 0, 480);
   sky.addColorStop(0, '#2563eb');
   sky.addColorStop(0.55, '#60a5fa');
@@ -168,7 +167,6 @@ export function createDefaultSampleImage(): HTMLCanvasElement {
   ctx.fillStyle = sky;
   ctx.fillRect(0, 0, 800, 800);
 
-  // 白い雲
   ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
   ctx.beginPath();
   ctx.arc(210, 220, 68, 0, Math.PI * 2);
@@ -176,7 +174,6 @@ export function createDefaultSampleImage(): HTMLCanvasElement {
   ctx.arc(345, 225, 62, 0, Math.PI * 2);
   ctx.fill();
 
-  // 遠くの緑の丘
   ctx.fillStyle = '#3b7a57';
   ctx.beginPath();
   ctx.moveTo(0, 470);
@@ -187,14 +184,12 @@ export function createDefaultSampleImage(): HTMLCanvasElement {
   ctx.closePath();
   ctx.fill();
 
-  // 明るい海面
   const sea = ctx.createLinearGradient(0, 470, 0, 800);
   sea.addColorStop(0, '#0284c7');
   sea.addColorStop(1, '#0369a1');
   ctx.fillStyle = sea;
   ctx.fillRect(0, 470, 800, 330);
 
-  // 水面の太陽のキラキラ
   for (let i = 0; i < 65; i++) {
     const lx = (i * 97) % 800;
     const ly = 480 + ((i * 53) % 260);
@@ -209,9 +204,6 @@ export function createDefaultSampleImage(): HTMLCanvasElement {
   return c;
 }
 
-/**
- * 画像の明るさ（平均輝度と暗部比率）を解析し、昼（false）か夜（true）かを判定する
- */
 export function detectImageIsNight(source: HTMLImageElement | HTMLCanvasElement): boolean {
   const sampleCanvas = document.createElement('canvas');
   sampleCanvas.width = 48;
@@ -240,7 +232,6 @@ export function detectImageIsNight(source: HTMLImageElement | HTMLCanvasElement)
   const avgLum = totalLum / pixelCount;
   const darkRatio = darkPixels / pixelCount;
 
-  // 平均輝度が低い、または画面の65%以上が暗い夜景・室内イルミネーションなら「夜」と判定
   return avgLum < 105 || (avgLum < 122 && darkRatio > 0.65);
 }
 
@@ -359,7 +350,7 @@ export function drawBlurredPhotoBackdrop(
   const dx = (w - dw) / 2 - tiltX * 14;
   const dy = (h - dh) / 2 - tiltY * 14;
 
-  if (blurAmount <= 0) {
+  if (blurAmount <= 0.5) {
     ctx.drawImage(bgSource, dx, dy, dw, dh);
   } else {
     const factor = Math.max(1, 1 + blurAmount * 0.72);
@@ -412,7 +403,7 @@ export function drawBlurredPhotoBackdrop(
 }
 
 // ==========================================
-// 3. 実写光学ガラス球レンダリング
+// 3. 実写光学ガラス球レンダリング（上下左右中身位置対応）
 // ==========================================
 
 export function renderWorldInsideSphere(
@@ -420,7 +411,8 @@ export function renderWorldInsideSphere(
   bgSource: HTMLImageElement | HTMLCanvasElement,
   size: number,
   invert: boolean,
-  offsetY = 0.14
+  offsetY = 0.14,
+  offsetX = 0
 ): HTMLCanvasElement {
   const out = document.createElement('canvas');
   out.width = size;
@@ -459,9 +451,10 @@ export function renderWorldInsideSphere(
         const scale = r === 0 ? 0 : (distortedR / r) * 0.94;
         const dir = invert ? -1 : 1;
 
+        const shiftedNx = nx - offsetX * dir;
         const shiftedNy = ny - offsetY * dir;
 
-        const u = Math.min(size - 1, Math.max(0, Math.round((nx * scale * dir * 0.5 + 0.5) * (size - 1))));
+        const u = Math.min(size - 1, Math.max(0, Math.round((shiftedNx * scale * dir * 0.5 + 0.5) * (size - 1))));
         const v = Math.min(size - 1, Math.max(0, Math.round((shiftedNy * scale * dir * 0.5 + 0.5) * (size - 1))));
         const sIdx = (v * size + u) * 4;
 
@@ -611,7 +604,8 @@ export function renderInsideDomeWorld(
   source: HTMLImageElement | HTMLCanvasElement,
   w: number,
   h: number,
-  offsetY = 0.14
+  offsetY = 0.14,
+  offsetX = 0
 ): HTMLCanvasElement {
   const out = document.createElement('canvas');
   out.width = w;
@@ -643,7 +637,7 @@ export function renderInsideDomeWorld(
       const idx = (y * w + x) * 4;
 
       const domeCurve = 1.0 - 0.34 * r * r;
-      const uNorm = 0.5 + dx * domeCurve * 0.88;
+      const uNorm = 0.5 + (dx * domeCurve - offsetX * 0.45) * 0.88;
       const vNorm = 0.5 + (dy * domeCurve - offsetY * 0.45) * 0.88;
 
       const u = Math.min(w - 1, Math.max(0, Math.round(uNorm * (w - 1))));
@@ -1024,4 +1018,195 @@ export function createGrainCanvas(size: number): HTMLCanvasElement {
   }
   ctx.putImageData(img, 0, 0);
   return c;
+}
+
+// ==========================================
+// 6. バズ演出：シャッター幕切り替え・平成デジカメHUD・ロゴ透かし
+// ==========================================
+
+/**
+ * 写真が切り替わる瞬間に一眼レフのシャッター幕が閉じて開くトランジション演出
+ * progress: 0.0 -> 1.0
+ */
+export function drawTransitionOverlay(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  progress: number,
+  style: TransitionStyleId
+) {
+  if (progress <= 0 || progress >= 1) return;
+
+  ctx.save();
+
+  if (style === 'shutter') {
+    // 0.0 -> 0.45 で幕が完全に閉じ、0.45 -> 1.0 で素早く開く
+    const closeAmount = progress < 0.45 ? progress / 0.45 : Math.max(0, 1 - (progress - 0.45) / 0.55);
+    const eased = 1 - Math.pow(1 - closeAmount, 2.2);
+    const bladeHeight = (h / 2) * eased;
+
+    // 上下のメカニカルシャッター幕
+    ctx.fillStyle = '#070709';
+    ctx.fillRect(0, 0, w, bladeHeight + 2);
+    ctx.fillRect(0, h - bladeHeight - 2, w, bladeHeight + 2);
+
+    // 幕の金属エッジ光沢
+    if (eased > 0.05 && eased < 0.98) {
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
+      ctx.fillRect(0, bladeHeight, w, 2);
+      ctx.fillRect(0, h - bladeHeight - 2, w, 2);
+    }
+
+    // 開いた直後のわずかな露光フラッシュ
+    if (progress > 0.45 && progress < 0.85) {
+      const flashAlpha = (1 - (progress - 0.45) / 0.4) * 0.35;
+      ctx.globalCompositeOperation = 'screen';
+      ctx.fillStyle = `rgba(255, 250, 235, ${flashAlpha})`;
+      ctx.fillRect(0, 0, w, h);
+    }
+  } else if (style === 'flash') {
+    // ストロボ発光フラッシュ切り替え
+    const flashAlpha = progress < 0.3 ? progress / 0.3 : Math.max(0, 1 - (progress - 0.3) / 0.7);
+    ctx.globalCompositeOperation = 'screen';
+    ctx.fillStyle = `rgba(255, 252, 240, ${flashAlpha * 0.92})`;
+    ctx.fillRect(0, 0, w, h);
+  } else if (style === 'flip') {
+    // 2枚変化（レンズの光の渦＋プリズム閃光）
+    const pulse = Math.sin(progress * Math.PI);
+    ctx.globalCompositeOperation = 'screen';
+    const prism = ctx.createRadialGradient(w / 2, h * 0.46, 10, w / 2, h * 0.46, w * 0.65);
+    prism.addColorStop(0, `rgba(255, 255, 255, ${pulse * 0.75})`);
+    prism.addColorStop(0.5, `rgba(140, 220, 255, ${pulse * 0.35})`);
+    prism.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = prism;
+    ctx.fillRect(0, 0, w, h);
+  }
+
+  ctx.restore();
+}
+
+/**
+ * 平成トイデジカメ風 AFフォーカス枠 [   ] ＆ ● REC ＆ バッテリー表示
+ */
+export function drawDigicamHud(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  focusX: number,
+  focusY: number,
+  isRecording: boolean
+) {
+  ctx.save();
+  const hudGreen = 'rgba(110, 255, 160, 0.85)';
+  const hudShadow = 'rgba(0, 255, 120, 0.5)';
+
+  // 1. 中央AFピントブラケット [   ]
+  const bw = 112;
+  const bh = 84;
+  const corner = 18;
+  const left = focusX - bw / 2;
+  const right = focusX + bw / 2;
+  const top = focusY - bh / 2;
+  const bot = focusY + bh / 2;
+
+  ctx.strokeStyle = hudGreen;
+  ctx.shadowColor = hudShadow;
+  ctx.shadowBlur = 6;
+  ctx.lineWidth = 2.2;
+
+  ctx.beginPath();
+  // 左上
+  ctx.moveTo(left, top + corner);
+  ctx.lineTo(left, top);
+  ctx.lineTo(left + corner, top);
+  // 右上
+  ctx.moveTo(right - corner, top);
+  ctx.lineTo(right, top);
+  ctx.lineTo(right, top + corner);
+  // 右下
+  ctx.moveTo(right, bot - corner);
+  ctx.lineTo(right, bot);
+  ctx.lineTo(right - corner, bot);
+  // 左下
+  ctx.moveTo(left + corner, bot);
+  ctx.lineTo(left, bot);
+  ctx.lineTo(left, bot - corner);
+  ctx.stroke();
+
+  // 中央の十字レティクル
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.moveTo(focusX - 8, focusY);
+  ctx.lineTo(focusX + 8, focusY);
+  ctx.moveTo(focusX, focusY - 8);
+  ctx.lineTo(focusX, focusY + 8);
+  ctx.stroke();
+
+  // 2. 左上の ● REC / AF 表示
+  const blink = Math.floor(Date.now() / 450) % 2 === 0;
+  ctx.fillStyle = isRecording ? 'rgba(255, 65, 65, 0.92)' : hudGreen;
+  ctx.shadowColor = isRecording ? 'rgba(255, 50, 50, 0.7)' : hudShadow;
+  if (!isRecording || blink) {
+    ctx.beginPath();
+    ctx.arc(36, 36, 6, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.font = '700 15px "Share Tech Mono", monospace';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.8)';
+  ctx.shadowBlur = 4;
+  ctx.fillText(isRecording ? 'REC  SP' : 'AF-S  FINE', 50, 41);
+
+  // 3. 右上の平成デジカメ風バッテリーアイコン
+  const bx = w - 68;
+  const by = 27;
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.82)';
+  ctx.lineWidth = 1.8;
+  ctx.strokeRect(bx, by, 34, 16);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.82)';
+  ctx.fillRect(bx + 34, by + 4, 3, 8);
+  ctx.fillStyle = hudGreen;
+  ctx.fillRect(bx + 3, by + 3, 9, 10);
+  ctx.fillRect(bx + 14, by + 3, 9, 10);
+
+  // 4. 左下のF値・シャッタースピード表記
+  ctx.font = '600 13px "Share Tech Mono", monospace';
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.75)';
+  ctx.fillText('F2.8  1/125  ISO200', 26, h - 22);
+
+  ctx.restore();
+}
+
+/**
+ * SNS投稿時の拡散導線になる控えめな「GLASS CAM」透かしロゴ
+ */
+export function drawWatermark(ctx: CanvasRenderingContext2D, w: number, h: number) {
+  ctx.save();
+  const rightX = w - 22;
+  const baseY = h - 22;
+
+  ctx.textAlign = 'right';
+  ctx.font = '700 12px "Orbitron", sans-serif';
+  ctx.fillStyle = 'rgba(255, 252, 235, 0.62)';
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.75)';
+  ctx.shadowBlur = 4;
+  ctx.fillText('GLASS CAM', rightX, baseY);
+
+  // テキスト左横に小さなガラス球アイコン
+  const iconX = rightX - 96;
+  const iconY = baseY - 4;
+  ctx.strokeStyle = 'rgba(255, 252, 235, 0.65)';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.arc(iconX, iconY, 5.5, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.8)';
+  ctx.beginPath();
+  ctx.arc(iconX - 1.8, iconY - 1.8, 1.4, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
 }

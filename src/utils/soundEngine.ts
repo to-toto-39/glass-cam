@@ -1,26 +1,70 @@
-// 音声ファイル不要・Web Audio APIのみでガラス音とレトロ電子音を生成するエンジン
+// 音声ファイル不要・Web Audio APIでガラス音・ビート音・シャッター音を生成し、動画録画ストリームにも直接焼き込むエンジン
 
 class SoundEngine {
   private ctx: AudioContext | null = null;
-  public enabled = false; // 初期設定は音なし
+  private recordDest: MediaStreamAudioDestinationNode | null = null;
+  private speakerGain: GainNode | null = null;
+  private recordGain: GainNode | null = null;
 
-  private getContext(): AudioContext | null {
-    if (!this.enabled || typeof window === 'undefined') return null;
+  public enabled = false;
+  public isRecordingAudio = false;
+
+  private ensureGraph(): AudioContext | null {
+    if (typeof window === 'undefined') return null;
     if (!this.ctx) {
       const AudioCtx =
         window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (AudioCtx) {
-        this.ctx = new AudioCtx();
+      if (!AudioCtx) return null;
+
+      this.ctx = new AudioCtx();
+      this.speakerGain = this.ctx.createGain();
+      this.speakerGain.connect(this.ctx.destination);
+
+      if (this.ctx.createMediaStreamDestination) {
+        this.recordDest = this.ctx.createMediaStreamDestination();
+        this.recordGain = this.ctx.createGain();
+        this.recordGain.connect(this.recordDest);
       }
     }
+
     if (this.ctx && this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
+
+    if (this.speakerGain && this.ctx) {
+      this.speakerGain.gain.setValueAtTime(this.enabled ? 1 : 0, this.ctx.currentTime);
+    }
+    if (this.recordGain && this.ctx) {
+      this.recordGain.gain.setValueAtTime(this.isRecordingAudio ? 1 : 0, this.ctx.currentTime);
+    }
+
     return this.ctx;
   }
 
+  private connectOutput(node: AudioNode) {
+    if (this.speakerGain) node.connect(this.speakerGain);
+    if (this.recordGain) node.connect(this.recordGain);
+  }
+
+  // 動画録画用の音声トラックを取得（音ハメ焼き込み用）
+  public startRecordingAudio(enableBeatMix: boolean): MediaStreamTrack | null {
+    this.isRecordingAudio = enableBeatMix;
+    const ctx = this.ensureGraph();
+    if (!ctx || !this.recordDest || !enableBeatMix) return null;
+    const tracks = this.recordDest.stream.getAudioTracks();
+    return tracks.length > 0 ? tracks[0] : null;
+  }
+
+  public stopRecordingAudio() {
+    this.isRecordingAudio = false;
+    if (this.recordGain && this.ctx) {
+      this.recordGain.gain.setValueAtTime(0, this.ctx.currentTime);
+    }
+  }
+
   public playBeep(freq = 980) {
-    const ctx = this.getContext();
+    if (!this.enabled) return;
+    const ctx = this.ensureGraph();
     if (!ctx) return;
 
     const now = ctx.currentTime;
@@ -35,14 +79,15 @@ class SoundEngine {
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
 
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    if (this.speakerGain) gain.connect(this.speakerGain);
 
     osc.start(now);
     osc.stop(now + 0.06);
   }
 
   public playGlassShake(strength = 1) {
-    const ctx = this.getContext();
+    if (!this.enabled && !this.isRecordingAudio) return;
+    const ctx = this.ensureGraph();
     if (!ctx) return;
 
     const now = ctx.currentTime;
@@ -74,7 +119,7 @@ class SoundEngine {
 
     noise.connect(bandpass);
     bandpass.connect(noiseGain);
-    noiseGain.connect(ctx.destination);
+    this.connectOutput(noiseGain);
     noise.start(now);
 
     [2640, 3960].forEach((freq, idx) => {
@@ -87,39 +132,84 @@ class SoundEngine {
       g.gain.exponentialRampToValueAtTime(0.0005, now + 0.42 + idx * 0.05);
 
       osc.connect(g);
-      g.connect(ctx.destination);
+      this.connectOutput(g);
       osc.start(now + idx * 0.04);
       osc.stop(now + 0.48 + idx * 0.05);
     });
   }
 
   public playShutter() {
-    const ctx = this.getContext();
+    if (!this.enabled && !this.isRecordingAudio) return;
+    const ctx = this.ensureGraph();
     if (!ctx) return;
 
     const now = ctx.currentTime;
-    const bufferSize = Math.floor(ctx.sampleRate * 0.09);
+    const bufferSize = Math.floor(ctx.sampleRate * 0.085);
     const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
     const data = buffer.getChannelData(0);
     for (let i = 0; i < bufferSize; i++) {
-      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufferSize * 0.25));
+      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufferSize * 0.22));
     }
 
     const src = ctx.createBufferSource();
     src.buffer = buffer;
 
     const filter = ctx.createBiquadFilter();
-    filter.type = 'highpass';
-    filter.frequency.value = 1200;
+    filter.type = 'bandpass';
+    filter.frequency.value = 1850;
+    filter.Q.value = 1.4;
 
     const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.18, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+    gain.gain.setValueAtTime(0.24, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
 
     src.connect(filter);
     filter.connect(gain);
-    gain.connect(ctx.destination);
+    this.connectOutput(gain);
     src.start(now);
+  }
+
+  // 高速切り替え時の「音ハメ（シャッター音＋重低音ビート＋ガラス共鳴）」
+  public playBeatShutter(stepIndex: number) {
+    if (!this.enabled && !this.isRecordingAudio) return;
+    const ctx = this.ensureGraph();
+    if (!ctx) return;
+
+    // 1. キレのあるメカニカルシャッター音
+    this.playShutter();
+
+    const now = ctx.currentTime;
+    const isAccent = stepIndex % 4 === 0;
+
+    // 2. 重低音キックビート（ドパガキ動画風の心地よいリズム感）
+    const kickOsc = ctx.createOscillator();
+    const kickGain = ctx.createGain();
+    kickOsc.type = 'sine';
+    kickOsc.frequency.setValueAtTime(isAccent ? 145 : 115, now);
+    kickOsc.frequency.exponentialRampToValueAtTime(36, now + 0.11);
+
+    kickGain.gain.setValueAtTime(isAccent ? 0.34 : 0.2, now);
+    kickGain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+
+    kickOsc.connect(kickGain);
+    this.connectOutput(kickGain);
+    kickOsc.start(now);
+    kickOsc.stop(now + 0.13);
+
+    // 3. 4拍ごとのアクセントでガラスの「チリン」高音を鳴らす
+    if (isAccent) {
+      const bellOsc = ctx.createOscillator();
+      const bellGain = ctx.createGain();
+      bellOsc.type = 'sine';
+      bellOsc.frequency.setValueAtTime(3120, now);
+      bellGain.gain.setValueAtTime(0.045, now);
+      bellGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.25);
+
+      bellOsc.connect(bellGain);
+      this.connectOutput(bellGain);
+      bellOsc.start(now);
+      bellOsc.stop(now + 0.26);
+    }
   }
 }
 

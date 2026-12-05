@@ -8,8 +8,10 @@ import {
   type Particle,
   type SlideSpeedId,
   type VideoDurationId,
+  type TransitionStyleId,
   SLIDE_SPEED_OPTIONS,
   VIDEO_DURATION_OPTIONS,
+  TRANSITION_OPTIONS,
   STYLE_PRESETS,
   LENS_OPTIONS,
   PARTICLE_OPTIONS,
@@ -35,9 +37,13 @@ import {
   drawPinchingFingers,
   renderTinyPlanet,
   createGrainCanvas,
+  drawTransitionOverlay,
+  drawDigicamHud,
+  drawWatermark,
 } from './utils/glassEngine';
 
 type TweakSubTab = 'main' | 'effect' | 'filter';
+type PointerPoint = { x: number; y: number };
 
 type PhotoSettings = {
   activePresetId: string;
@@ -47,6 +53,7 @@ type PhotoSettings = {
   baseStyle: BaseStyle;
   marbleInvert: boolean;
   handHold: boolean;
+  lensOffsetX: number;
   lensOffsetY: number;
   marbleCenterY: number;
   bgStyle: 'photo' | 'dark';
@@ -58,6 +65,7 @@ type PhotoSettings = {
   plateText: string;
   ledColor: LedColorMode;
   showStamp: boolean;
+  showDigicamHud: boolean;
 };
 
 type PhotoItem = {
@@ -79,7 +87,7 @@ const TWEAK_TABS: { id: TweakSubTab; label: string }[] = [
   { id: 'filter', label: 'フィルター' },
 ];
 
-const SETTINGS_STORAGE_KEY = 'glass-cam-settings-v4';
+const SETTINGS_STORAGE_KEY = 'glass-cam-settings-v5';
 
 type SavedSettings = {
   activePresetId: string;
@@ -89,6 +97,7 @@ type SavedSettings = {
   baseStyle: BaseStyle;
   marbleInvert: boolean;
   handHold: boolean;
+  lensOffsetX: number;
   lensOffsetY: number;
   marbleCenterY: number;
   bgStyle: 'photo' | 'dark';
@@ -96,9 +105,14 @@ type SavedSettings = {
   lightIntensity: number;
   ledColor: LedColorMode;
   showStamp: boolean;
+  showDigicamHud: boolean;
   plateText: string;
   slideSpeedId: SlideSpeedId;
   videoDurationId: VideoDurationId;
+  transitionStyle: TransitionStyleId;
+  introHook: boolean;
+  beatSyncAudio: boolean;
+  showWatermark: boolean;
 };
 
 function loadInitialSettings(): SavedSettings {
@@ -110,6 +124,7 @@ function loadInitialSettings(): SavedSettings {
     baseStyle: 'wood',
     marbleInvert: false,
     handHold: false,
+    lensOffsetX: 0,
     lensOffsetY: 0.14,
     marbleCenterY: 346,
     bgStyle: 'photo',
@@ -117,9 +132,14 @@ function loadInitialSettings(): SavedSettings {
     lightIntensity: 60,
     ledColor: 'cream',
     showStamp: true,
+    showDigicamHud: false,
     plateText: 'TOKYO 2026',
-    slideSpeedId: '0.3', // 初期からテンポよく切り替わる0.3秒に設定
+    slideSpeedId: '0.3',
     videoDurationId: '5',
+    transitionStyle: 'shutter',
+    introHook: true,
+    beatSyncAudio: true,
+    showWatermark: true,
   };
 
   try {
@@ -159,6 +179,7 @@ function createAutoSettingsForPhoto(isNight: boolean, dateStr: string, defaultPl
     baseStyle: preset.baseStyle,
     marbleInvert: preset.marbleInvert,
     handHold: preset.handHold,
+    lensOffsetX: 0,
     lensOffsetY: 0.14,
     marbleCenterY: 346,
     bgStyle: preset.bgStyle,
@@ -170,7 +191,97 @@ function createAutoSettingsForPhoto(isNight: boolean, dateStr: string, defaultPl
     plateText: defaultPlateText,
     ledColor: preset.ledColor,
     showStamp: true,
+    showDigicamHud: Boolean(preset.showDigicamHud),
   };
+}
+
+function ThickTouchBar({
+  label,
+  valueText,
+  ratio,
+  onChangeRatio,
+}: {
+  label: string;
+  valueText: string;
+  ratio: number;
+  onChangeRatio: (nextRatio: number) => void;
+}) {
+  const barRef = useRef<HTMLDivElement | null>(null);
+  const draggingRef = useRef<boolean>(false);
+
+  const updateFromClientX = (clientX: number) => {
+    const el = barRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const clamped = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    onChangeRatio(clamped);
+  };
+
+  return (
+    <div
+      ref={barRef}
+      onPointerDown={(e) => {
+        e.currentTarget.setPointerCapture(e.pointerId);
+        draggingRef.current = true;
+        triggerHaptic(false);
+        updateFromClientX(e.clientX);
+      }}
+      onPointerMove={(e) => {
+        if (!draggingRef.current) return;
+        updateFromClientX(e.clientX);
+      }}
+      onPointerUp={() => {
+        draggingRef.current = false;
+      }}
+      onPointerCancel={() => {
+        draggingRef.current = false;
+      }}
+      style={{
+        position: 'relative',
+        flex: 1,
+        minWidth: 0,
+        height: '26px',
+        borderRadius: '8px',
+        backgroundColor: '#121215',
+        border: '1px solid #383840',
+        overflow: 'hidden',
+        cursor: 'ew-resize',
+        touchAction: 'none',
+        userSelect: 'none',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        padding: '0 8px',
+      }}
+    >
+      <div
+        style={{
+          position: 'absolute',
+          top: 0,
+          left: 0,
+          bottom: 0,
+          width: `${Math.round(ratio * 100)}%`,
+          background: 'linear-gradient(90deg, rgba(255,159,28,0.28) 0%, rgba(255,159,28,0.68) 100%)',
+          borderRight: '2px solid #FFC34D',
+          pointerEvents: 'none',
+        }}
+      />
+      <span style={{ position: 'relative', zIndex: 1, fontSize: '10px', color: '#f5f5f7', whiteSpace: 'nowrap' }}>
+        {label}
+      </span>
+      <span
+        style={{
+          position: 'relative',
+          zIndex: 1,
+          fontSize: '10px',
+          color: '#FFC34D',
+          fontFamily: '"Share Tech Mono", monospace',
+        }}
+      >
+        {valueText}
+      </span>
+    </div>
+  );
 }
 
 export function App() {
@@ -183,6 +294,7 @@ export function App() {
   const [baseStyle, setBaseStyle] = useState<BaseStyle>(initial.baseStyle);
   const [marbleInvert, setMarbleInvert] = useState<boolean>(initial.marbleInvert);
   const [handHold, setHandHold] = useState<boolean>(initial.handHold);
+  const [lensOffsetX, setLensOffsetX] = useState<number>(initial.lensOffsetX);
   const [lensOffsetY, setLensOffsetY] = useState<number>(initial.lensOffsetY);
   const [marbleCenterY, setMarbleCenterY] = useState<number>(initial.marbleCenterY);
 
@@ -198,11 +310,17 @@ export function App() {
   const [dateText, setDateText] = useState<string>(() => getTodayFormatted());
   const [ledColor, setLedColor] = useState<LedColorMode>(initial.ledColor);
   const [showStamp, setShowStamp] = useState<boolean>(initial.showStamp);
+  const [showDigicamHud, setShowDigicamHud] = useState<boolean>(initial.showDigicamHud);
 
-  // 動画の切り替え速度＆録画秒数設定
   const [slideSpeedId, setSlideSpeedId] = useState<SlideSpeedId>(initial.slideSpeedId);
   const [videoDurationId, setVideoDurationId] = useState<VideoDurationId>(initial.videoDurationId);
+  const [transitionStyle, setTransitionStyle] = useState<TransitionStyleId>(initial.transitionStyle);
+  const [introHook, setIntroHook] = useState<boolean>(initial.introHook);
+  const [beatSyncAudio, setBeatSyncAudio] = useState<boolean>(initial.beatSyncAudio);
+  const [showWatermark, setShowWatermark] = useState<boolean>(initial.showWatermark);
   const [isPreviewPlaying, setIsPreviewPlaying] = useState<boolean>(false);
+
+  const [barMode, setBarMode] = useState<'primary' | 'secondary'>('primary');
 
   const [openDrawer, setOpenDrawer] = useState<'none' | 'text' | 'video' | 'tweak'>('none');
   const [tweakTab, setTweakTab] = useState<TweakSubTab>('main');
@@ -229,11 +347,14 @@ export function App() {
   const photoItemsRef = useRef<PhotoItem[]>([]);
   const currentIdxRef = useRef<number>(0);
   const prevIdxRef = useRef<number | null>(null);
-  const fadeStartTimeRef = useRef<number>(0);
+  const transitionStartRef = useRef<number>(0);
   const isLoadingItemSettingsRef = useRef<boolean>(false);
 
-  // 切り替え速度に応じたフェード時間（ms）をRefで共有
-  const fadeDurationMsRef = useRef<number>(135);
+  const introStartRef = useRef<number | null>(null);
+  const isRecordingRef = useRef<boolean>(false);
+  const transitionStyleRef = useRef<TransitionStyleId>(initial.transitionStyle);
+  const showWatermarkRef = useRef<boolean>(initial.showWatermark);
+  const transitionDurRef = useRef<number>(140);
 
   const customBgImageRef = useRef<HTMLImageElement | HTMLCanvasElement | null>(null);
   const hasCustomBgRef = useRef<boolean>(false);
@@ -243,26 +364,51 @@ export function App() {
   const particlesRef = useRef<Particle[]>([]);
   const particleModeRef = useRef<ParticleMode>(initial.particleMode);
 
-  const targetTiltRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
-  const smoothTiltRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const targetTiltRef = useRef<PointerPoint>({ x: 0, y: 0 });
+  const smoothTiltRef = useRef<PointerPoint>({ x: 0, y: 0 });
   const lastShakeTimeRef = useRef<number>(0);
 
-  const dragStateRef = useRef<{
-    active: boolean;
-    startClientY: number;
+  const activePointersRef = useRef<Record<number, PointerPoint>>({});
+  const gestureRef = useRef<{
+    mode: 'none' | 'inner' | 'outer' | 'pinch';
+    startX: number;
+    startY: number;
+    startOffsetX: number;
+    startOffsetY: number;
     startMarbleY: number;
+    startPinchDist: number;
+    startBlur: number;
     moved: boolean;
-  }>({ active: false, startClientY: 0, startMarbleY: initial.marbleCenterY, moved: false });
+  }>({
+    mode: 'none',
+    startX: 0,
+    startY: 0,
+    startOffsetX: 0,
+    startOffsetY: 0.14,
+    startMarbleY: 346,
+    startPinchDist: 0,
+    startBlur: 7,
+    moved: false,
+  });
 
-  const currentSpeedSec =
-    SLIDE_SPEED_OPTIONS.find((opt) => opt.id === slideSpeedId)?.sec ?? 0.3;
+  const currentSpeedSec = SLIDE_SPEED_OPTIONS.find((opt) => opt.id === slideSpeedId)?.sec ?? 0.3;
 
-  // 速度に応じてフェード時間を自動調整（0.15秒の爆速時は約65msでパシッと切り替わる）
   useEffect(() => {
-    fadeDurationMsRef.current = Math.min(450, Math.max(40, currentSpeedSec * 1000 * 0.45));
+    transitionDurRef.current = Math.min(320, Math.max(85, currentSpeedSec * 1000 * 0.55));
   }, [currentSpeedSec]);
 
-  // 実際の録画秒数を算出
+  useEffect(() => {
+    transitionStyleRef.current = transitionStyle;
+  }, [transitionStyle]);
+
+  useEffect(() => {
+    showWatermarkRef.current = showWatermark;
+  }, [showWatermark]);
+
+  useEffect(() => {
+    isRecordingRef.current = isRecording;
+  }, [isRecording]);
+
   const computedDurationSec =
     videoDurationId === 'auto'
       ? Math.max(2, Math.min(30, Math.round(Math.max(1, photoCount) * currentSpeedSec * 10) / 10))
@@ -286,6 +432,7 @@ export function App() {
       baseStyle,
       marbleInvert,
       handHold,
+      lensOffsetX,
       lensOffsetY,
       marbleCenterY,
       bgStyle,
@@ -297,6 +444,7 @@ export function App() {
       plateText,
       ledColor,
       showStamp,
+      showDigicamHud,
     };
 
     const currentItem = photoItemsRef.current[currentIdxRef.current];
@@ -313,6 +461,7 @@ export function App() {
         baseStyle,
         marbleInvert,
         handHold,
+        lensOffsetX,
         lensOffsetY,
         marbleCenterY,
         bgStyle,
@@ -320,9 +469,14 @@ export function App() {
         lightIntensity,
         ledColor,
         showStamp,
+        showDigicamHud,
         plateText,
         slideSpeedId,
         videoDurationId,
+        transitionStyle,
+        introHook,
+        beatSyncAudio,
+        showWatermark,
       };
       localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(toSave));
     } catch {
@@ -336,6 +490,7 @@ export function App() {
     baseStyle,
     marbleInvert,
     handHold,
+    lensOffsetX,
     lensOffsetY,
     marbleCenterY,
     bgStyle,
@@ -347,8 +502,13 @@ export function App() {
     plateText,
     ledColor,
     showStamp,
+    showDigicamHud,
     slideSpeedId,
     videoDurationId,
+    transitionStyle,
+    introHook,
+    beatSyncAudio,
+    showWatermark,
   ]);
 
   useEffect(() => {
@@ -383,6 +543,7 @@ export function App() {
     setBaseStyle(s.baseStyle);
     setMarbleInvert(s.marbleInvert);
     setHandHold(s.handHold);
+    setLensOffsetX(s.lensOffsetX);
     setLensOffsetY(s.lensOffsetY);
     setMarbleCenterY(s.marbleCenterY);
     setBgStyle(s.bgStyle);
@@ -394,6 +555,7 @@ export function App() {
     setPlateText(s.plateText);
     setLedColor(s.ledColor);
     setShowStamp(s.showStamp);
+    setShowDigicamHud(s.showDigicamHud);
     requestAnimationFrame(() => {
       isLoadingItemSettingsRef.current = false;
     });
@@ -413,6 +575,7 @@ export function App() {
     setHandHold(preset.handHold);
     setLedColor(preset.ledColor);
     setLightIntensity(preset.lightIntensity);
+    setShowDigicamHud(Boolean(preset.showDigicamHud));
   }, []);
 
   const handleRandomizeStyle = () => {
@@ -437,6 +600,7 @@ export function App() {
     setBgBlur(Math.floor(Math.random() * 18) + 4);
     setMarbleInvert(nextLens === 'marble' && Math.random() > 0.65);
     setHandHold(nextLens === 'marble' && Math.random() > 0.65);
+    setShowDigicamHud(Math.random() > 0.72);
     setLightIntensity(Math.floor(Math.random() * 40) + 45);
     soundEngine.playGlassShake(0.95);
   };
@@ -495,9 +659,9 @@ export function App() {
         source: img,
         isNight,
         colors: extractColorsFromSource(img),
-        sphereNormal: renderWorldInsideSphere(img, bg, 480, false, settings.lensOffsetY),
-        sphereInvert: renderWorldInsideSphere(img, bg, 480, true, settings.lensOffsetY),
-        insideDome: renderInsideDomeWorld(img, 600, 750, settings.lensOffsetY),
+        sphereNormal: renderWorldInsideSphere(img, bg, 480, false, settings.lensOffsetY, settings.lensOffsetX),
+        sphereInvert: renderWorldInsideSphere(img, bg, 480, true, settings.lensOffsetY, settings.lensOffsetX),
+        insideDome: renderInsideDomeWorld(img, 600, 750, settings.lensOffsetY, settings.lensOffsetX),
         planet: renderTinyPlanet(img, 500),
         settings,
       };
@@ -522,7 +686,7 @@ export function App() {
 
       if (showNotice) {
         if (items.length > 1) {
-          showBanner(`👈 左右タップで1枚ずつ編集 / 🎬動画で速さ設定（${items.length}枚） 👉`, 3400);
+          showBanner(`👈 左右タップで切替・指なぞりで位置＆ピンチでピント（${items.length}枚） 👉`, 3400);
         } else {
           showBanner(
             first.isNight ? '🌙 夜景を認識 → 思い出ドームに設定' : '☀️ 昼の景色を認識 → クリア玉に設定',
@@ -535,19 +699,20 @@ export function App() {
   );
 
   const switchToPhotoIndex = useCallback(
-    (nextIdx: number, playBeep = false) => {
+    (nextIdx: number, playShutterSound = true, stepCount = 0) => {
       const items = photoItemsRef.current;
       if (items.length <= 1) return;
       const safeIdx = ((nextIdx % items.length) + items.length) % items.length;
       if (safeIdx === currentIdxRef.current) return;
 
-      if (playBeep) {
-        triggerHaptic(true);
+      if (playShutterSound) {
+        triggerHaptic(false);
+        soundEngine.playBeatShutter(stepCount);
       }
 
       prevIdxRef.current = currentIdxRef.current;
       currentIdxRef.current = safeIdx;
-      fadeStartTimeRef.current = performance.now();
+      transitionStartRef.current = performance.now();
       setCurrentPhotoIdx(safeIdx);
 
       const nextItem = items[safeIdx];
@@ -563,12 +728,13 @@ export function App() {
     [initParticles, syncStatesFromSettings]
   );
 
-  // テストプレビュー再生ループ（ユーザーが選んだ速さで連続切替を確認）
   useEffect(() => {
     if (!isPreviewPlaying || photoCount <= 1 || isRecording) return;
-    const intervalMs = Math.max(120, Math.round(currentSpeedSec * 1000));
+    const intervalMs = Math.max(130, Math.round(currentSpeedSec * 1000));
+    let step = 0;
     const timer = setInterval(() => {
-      switchToPhotoIndex(currentIdxRef.current + 1, false);
+      step += 1;
+      switchToPhotoIndex(currentIdxRef.current + 1, true, step);
     }, intervalMs);
     return () => clearInterval(timer);
   }, [isPreviewPlaying, photoCount, isRecording, currentSpeedSec, switchToPhotoIndex]);
@@ -578,10 +744,10 @@ export function App() {
     if (!item) return;
     const customBg = hasCustomBgRef.current ? customBgImageRef.current : null;
     const bg = customBg || item.source;
-    item.sphereNormal = renderWorldInsideSphere(item.source, bg, 480, false, lensOffsetY);
-    item.sphereInvert = renderWorldInsideSphere(item.source, bg, 480, true, lensOffsetY);
-    item.insideDome = renderInsideDomeWorld(item.source, 600, 750, lensOffsetY);
-  }, [lensOffsetY]);
+    item.sphereNormal = renderWorldInsideSphere(item.source, bg, 480, false, lensOffsetY, lensOffsetX);
+    item.sphereInvert = renderWorldInsideSphere(item.source, bg, 480, true, lensOffsetY, lensOffsetX);
+    item.insideDome = renderInsideDomeWorld(item.source, 600, 750, lensOffsetY, lensOffsetX);
+  }, [lensOffsetX, lensOffsetY]);
 
   useEffect(() => {
     grainRef.current = createGrainCanvas(300);
@@ -621,16 +787,55 @@ export function App() {
 
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
-    dragStateRef.current = {
-      active: true,
-      startClientY: e.clientY,
+    activePointersRef.current[e.pointerId] = { x: e.clientX, y: e.clientY };
+
+    const pts = Object.values(activePointersRef.current);
+    if (pts.length === 2) {
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      gestureRef.current = {
+        mode: 'pinch',
+        startX: 0,
+        startY: 0,
+        startOffsetX: lensOffsetX,
+        startOffsetY: lensOffsetY,
+        startMarbleY: marbleCenterY,
+        startPinchDist: Math.max(20, dist),
+        startBlur: bgBlur,
+        moved: true,
+      };
+      return;
+    }
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    const canvasX = ((e.clientX - rect.left) / rect.width) * 600;
+    const canvasY = ((e.clientY - rect.top) / rect.height) * 750;
+
+    const sphereCy = lensMode === 'snowdome' ? Math.min(350, marbleCenterY) : marbleCenterY;
+    const sphereR = lensMode === 'snowdome' ? 224 : 236;
+    const distFromCenter = Math.hypot(canvasX - 300, canvasY - sphereCy);
+    const isInsideSphere = (lensMode === 'marble' || lensMode === 'snowdome') && distFromCenter <= sphereR * 0.92;
+
+    gestureRef.current = {
+      mode: isInsideSphere || lensMode === 'inside' ? 'inner' : 'outer',
+      startX: e.clientX,
+      startY: e.clientY,
+      startOffsetX: lensOffsetX,
+      startOffsetY: lensOffsetY,
       startMarbleY: marbleCenterY,
+      startPinchDist: 0,
+      startBlur: bgBlur,
       moved: false,
     };
   };
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (e.pointerType === 'mouse' && !dragStateRef.current.active) {
+    if (activePointersRef.current[e.pointerId]) {
+      activePointersRef.current[e.pointerId] = { x: e.clientX, y: e.clientY };
+    }
+
+    const pts = Object.values(activePointersRef.current);
+
+    if (e.pointerType === 'mouse' && pts.length === 0) {
       const rect = e.currentTarget.getBoundingClientRect();
       const nx = ((e.clientX - rect.left) / rect.width - 0.5) * 2;
       const ny = ((e.clientY - rect.top) / rect.height - 0.5) * 2;
@@ -638,28 +843,46 @@ export function App() {
       return;
     }
 
-    if (!dragStateRef.current.active) return;
-
-    const deltaScreenY = e.clientY - dragStateRef.current.startClientY;
-    if (Math.abs(deltaScreenY) > 7) {
-      dragStateRef.current.moved = true;
+    if (pts.length === 2 && gestureRef.current.mode === 'pinch') {
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const deltaDist = dist - gestureRef.current.startPinchDist;
+      const nextBlur = Math.round(Math.max(0, Math.min(36, gestureRef.current.startBlur + deltaDist * 0.14)));
+      setBgStyle('photo');
+      setBgBlur(nextBlur);
+      return;
     }
 
-    if (dragStateRef.current.moved && (lensMode === 'marble' || lensMode === 'snowdome')) {
-      const rect = e.currentTarget.getBoundingClientRect();
+    if (pts.length !== 1 || gestureRef.current.mode === 'none') return;
+
+    const dx = e.clientX - gestureRef.current.startX;
+    const dy = e.clientY - gestureRef.current.startY;
+    if (Math.hypot(dx, dy) > 7) {
+      gestureRef.current.moved = true;
+    }
+
+    if (!gestureRef.current.moved) return;
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (gestureRef.current.mode === 'inner') {
+      const nextX = Math.max(-0.35, Math.min(0.35, gestureRef.current.startOffsetX + (dx / rect.width) * 0.95));
+      const nextY = Math.max(-0.35, Math.min(0.42, gestureRef.current.startOffsetY + (dy / rect.height) * 0.95));
+      setLensOffsetX(Math.round(nextX * 100) / 100);
+      setLensOffsetY(Math.round(nextY * 100) / 100);
+    } else if (gestureRef.current.mode === 'outer' && (lensMode === 'marble' || lensMode === 'snowdome')) {
       const scaleY = 750 / rect.height;
-      const rawY = dragStateRef.current.startMarbleY + deltaScreenY * scaleY;
+      const rawY = gestureRef.current.startMarbleY + dy * scaleY;
       const minY = lensMode === 'marble' ? 235 : 230;
       const maxY = lensMode === 'marble' ? 455 : 350;
-      const clampedY = Math.round(Math.max(minY, Math.min(maxY, rawY)));
-      setMarbleCenterY(clampedY);
+      setMarbleCenterY(Math.round(Math.max(minY, Math.min(maxY, rawY))));
     }
   };
 
   const handleCanvasPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!dragStateRef.current.active) return;
-    const wasMoved = dragStateRef.current.moved;
-    dragStateRef.current.active = false;
+    delete activePointersRef.current[e.pointerId];
+    if (Object.keys(activePointersRef.current).length > 0) return;
+
+    const wasMoved = gestureRef.current.moved;
+    gestureRef.current.mode = 'none';
 
     if (wasMoved) {
       triggerHaptic(false);
@@ -689,11 +912,11 @@ export function App() {
 
     if (photoItemsRef.current.length > 1) {
       if (canvasX < 185) {
-        switchToPhotoIndex(currentIdxRef.current - 1, true);
+        switchToPhotoIndex(currentIdxRef.current - 1, true, currentIdxRef.current);
         return;
       }
       if (canvasX > 415) {
-        switchToPhotoIndex(currentIdxRef.current + 1, true);
+        switchToPhotoIndex(currentIdxRef.current + 1, true, currentIdxRef.current + 1);
         return;
       }
     }
@@ -778,7 +1001,6 @@ export function App() {
     }
   }, [attachMotionListeners]);
 
-  // 最大30枚まで一括読み込み対応
   const handleMainFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const fileList = e.target.files;
     if (!fileList || fileList.length === 0) return;
@@ -858,7 +1080,8 @@ export function App() {
       alpha: number,
       tx: number,
       ty: number,
-      includeParticles: boolean
+      includeParticles: boolean,
+      introProgress = 1
     ) => {
       if (alpha <= 0) return;
       const s = item.settings;
@@ -868,13 +1091,17 @@ export function App() {
 
       const cx = W / 2;
       const activeBg = hasCustomBg && customBgImageRef.current ? customBgImageRef.current : item.source;
+      const effectiveBlur = s.bgBlur * introProgress;
 
       if (s.lensMode === 'snowdome') {
-        const domeCy = Math.min(350, s.marbleCenterY);
+        const baseCy = Math.min(350, s.marbleCenterY);
+        const slideOffset = (1 - introProgress) * 560;
+        const domeCy = baseCy + slideOffset;
+
         if (s.bgStyle === 'photo') {
-          drawBlurredPhotoBackdrop(ctx, activeBg, W, H, s.bgBlur, 0.78, tx, ty);
+          drawBlurredPhotoBackdrop(ctx, activeBg, W, H, effectiveBlur, 1 - 0.22 * introProgress, tx, ty);
         } else {
-          drawAmbientGlassBackdrop(ctx, W, H, domeCy, item.colors, tx, ty);
+          drawAmbientGlassBackdrop(ctx, W, H, baseCy, item.colors, tx, ty);
         }
 
         const r = 224;
@@ -906,44 +1133,47 @@ export function App() {
         }
         drawParallaxCrystalLayer(ctx, cx, domeCy, r, tx, ty, true);
       } else if (s.lensMode === 'marble') {
-        const mCy = s.marbleCenterY;
+        const slideOffset = (1 - introProgress) * 520;
+        const mCy = s.marbleCenterY + slideOffset;
         const r = 236;
 
         if (s.bgStyle === 'photo') {
-          drawBlurredPhotoBackdrop(ctx, activeBg, W, H, s.bgBlur, 0.96, tx, ty);
+          drawBlurredPhotoBackdrop(ctx, activeBg, W, H, effectiveBlur, 1 - 0.04 * introProgress, tx, ty);
         } else {
-          drawAmbientGlassBackdrop(ctx, W, H, mCy, item.colors, tx, ty);
+          drawAmbientGlassBackdrop(ctx, W, H, s.marbleCenterY, item.colors, tx, ty);
         }
 
-        ctx.save();
-        ctx.globalCompositeOperation = 'screen';
-        const halo = ctx.createRadialGradient(cx, mCy, r * 0.88, cx, mCy, r * 1.18);
-        halo.addColorStop(0, 'rgba(255, 250, 235, 0.22)');
-        halo.addColorStop(0.55, 'rgba(255, 240, 210, 0.08)');
-        halo.addColorStop(1, 'rgba(0, 0, 0, 0)');
-        ctx.fillStyle = halo;
-        ctx.beginPath();
-        ctx.arc(cx, mCy, r * 1.18, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
+        if (introProgress > 0.02) {
+          ctx.save();
+          ctx.globalCompositeOperation = 'screen';
+          const halo = ctx.createRadialGradient(cx, mCy, r * 0.88, cx, mCy, r * 1.18);
+          halo.addColorStop(0, `rgba(255, 250, 235, ${0.22 * introProgress})`);
+          halo.addColorStop(0.55, `rgba(255, 240, 210, ${0.08 * introProgress})`);
+          halo.addColorStop(1, 'rgba(0, 0, 0, 0)');
+          ctx.fillStyle = halo;
+          ctx.beginPath();
+          ctx.arc(cx, mCy, r * 1.18, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
 
-        const sphere = s.marbleInvert ? item.sphereInvert : item.sphereNormal;
-        ctx.save();
-        ctx.beginPath();
-        ctx.arc(cx, mCy, r, 0, Math.PI * 2);
-        ctx.clip();
-        const pScale = 1.07;
-        const dw = r * 2 * pScale;
-        ctx.drawImage(sphere, cx - dw / 2 - tx * 15, mCy - dw / 2 - ty * 15, dw, dw);
-        ctx.restore();
+          const sphere = s.marbleInvert ? item.sphereInvert : item.sphereNormal;
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(cx, mCy, r, 0, Math.PI * 2);
+          ctx.clip();
+          const pScale = 1.07;
+          const dw = r * 2 * pScale;
+          ctx.drawImage(sphere, cx - dw / 2 - tx * 15, mCy - dw / 2 - ty * 15, dw, dw);
+          ctx.restore();
 
-        if (includeParticles && s.particleMode !== 'none') {
-          drawParticlesClipped(ctx, tx, ty, s.particleMode, { cx, cy: mCy, r: r - 2 });
-        }
-        drawParallaxCrystalLayer(ctx, cx, mCy, r, tx, ty, false);
+          if (includeParticles && s.particleMode !== 'none') {
+            drawParticlesClipped(ctx, tx, ty, s.particleMode, { cx, cy: mCy, r: r - 2 });
+          }
+          drawParallaxCrystalLayer(ctx, cx, mCy, r, tx, ty, false);
 
-        if (s.handHold) {
-          drawPinchingFingers(ctx, cx, mCy, r);
+          if (s.handHold) {
+            drawPinchingFingers(ctx, cx, mCy, r);
+          }
         }
 
         const bottomFade = ctx.createLinearGradient(0, H - 150, 0, H);
@@ -963,10 +1193,11 @@ export function App() {
         drawPlanetariumDomeOverlay(ctx, W, H, tx, ty);
       } else if (s.lensMode === 'planet') {
         const pCy = 330;
+        const zoomAnim = s.planetZoom * (0.65 + 0.35 * introProgress);
         ctx.save();
         ctx.translate(cx, pCy);
-        ctx.rotate(tx * 0.18 + (s.planetAngle * Math.PI) / 180);
-        ctx.scale(s.planetZoom, s.planetZoom);
+        ctx.rotate(tx * 0.18 + ((s.planetAngle + (1 - introProgress) * 90) * Math.PI) / 180);
+        ctx.scale(zoomAnim, zoomAnim);
         ctx.drawImage(item.planet, -W / 2, -W / 2, W, W);
         ctx.restore();
 
@@ -1099,9 +1330,17 @@ export function App() {
         ctx.restore();
       }
 
+      if (s.showDigicamHud) {
+        drawDigicamHud(ctx, W, H, cx, focusY, isRecordingRef.current);
+      }
+
       if (s.showStamp) {
         const ledPalette = LED_COLORS[s.ledColor];
         drawSevenSegmentText(ctx, s.dateText, cx, H - 78, 32, ledPalette);
+      }
+
+      if (showWatermarkRef.current) {
+        drawWatermark(ctx, W, H);
       }
 
       ctx.restore();
@@ -1185,18 +1424,65 @@ export function App() {
       const tx = smoothTiltRef.current.x;
       const ty = smoothTiltRef.current.y;
 
-      let fadeAlpha = 1;
-      const fadeDur = fadeDurationMsRef.current;
-      if (prevIdxRef.current !== null && items[prevIdxRef.current]) {
-        const elapsed = performance.now() - fadeStartTimeRef.current;
-        fadeAlpha = Math.min(1, elapsed / fadeDur);
-        drawConfiguredPhotoFrame(ctx, items[prevIdxRef.current], 1, tx, ty, false);
-        if (fadeAlpha >= 1) {
-          prevIdxRef.current = null;
+      let introProgress = 1;
+      if (introStartRef.current !== null) {
+        const rawT = Math.min(1, (performance.now() - introStartRef.current) / 900);
+        introProgress = 1 - Math.pow(1 - rawT, 3);
+        if (rawT >= 1) {
+          introStartRef.current = null;
         }
       }
 
-      drawConfiguredPhotoFrame(ctx, currentItem, fadeAlpha, tx, ty, true);
+      let transProgress = 1;
+      const transStyle = transitionStyleRef.current;
+      const transDur = transitionDurRef.current;
+
+      if (prevIdxRef.current !== null && items[prevIdxRef.current]) {
+        const elapsed = performance.now() - transitionStartRef.current;
+        transProgress = Math.min(1, elapsed / transDur);
+
+        if (transStyle === 'shutter') {
+          const showNew = transProgress >= 0.45;
+          drawConfiguredPhotoFrame(
+            ctx,
+            showNew ? currentItem : items[prevIdxRef.current],
+            1,
+            tx,
+            ty,
+            showNew,
+            introProgress
+          );
+          drawTransitionOverlay(ctx, W, H, transProgress, 'shutter');
+        } else if (transStyle === 'flip') {
+          const scaleX = Math.abs(Math.cos(transProgress * Math.PI));
+          const showNew = transProgress >= 0.5;
+          ctx.save();
+          ctx.translate(W / 2, 0);
+          ctx.scale(Math.max(0.08, scaleX), 1);
+          ctx.translate(-W / 2, 0);
+          drawConfiguredPhotoFrame(
+            ctx,
+            showNew ? currentItem : items[prevIdxRef.current],
+            1,
+            tx,
+            ty,
+            showNew,
+            introProgress
+          );
+          ctx.restore();
+          drawTransitionOverlay(ctx, W, H, transProgress, 'flip');
+        } else {
+          drawConfiguredPhotoFrame(ctx, items[prevIdxRef.current], 1, tx, ty, false, introProgress);
+          drawConfiguredPhotoFrame(ctx, currentItem, transProgress, tx, ty, true, introProgress);
+          drawTransitionOverlay(ctx, W, H, transProgress, 'flash');
+        }
+
+        if (transProgress >= 1) {
+          prevIdxRef.current = null;
+        }
+      } else {
+        drawConfiguredPhotoFrame(ctx, currentItem, 1, tx, ty, true, introProgress);
+      }
 
       animId = requestAnimationFrame(render);
     };
@@ -1248,7 +1534,6 @@ export function App() {
     savedVideoFileRef.current = null;
   };
 
-  // ユーザーが指定した「速さ（0.15s〜1.2s）」と「秒数（3s〜15s / 1周分）」で録画
   const handleRecordVideo = () => {
     const canvas = canvasRef.current;
     if (!canvas || isRecording) return;
@@ -1274,9 +1559,24 @@ export function App() {
       syncStatesFromSettings(photoItemsRef.current[0].settings);
     }
 
-    triggerShakeEffect(1.2);
+    if (introHook) {
+      introStartRef.current = performance.now();
+    } else {
+      introStartRef.current = null;
+    }
 
-    const stream = canvas.captureStream(30);
+    const videoStream = canvas.captureStream(30);
+    const audioTrack = soundEngine.startRecordingAudio(beatSyncAudio);
+    const combinedStream = audioTrack
+      ? new MediaStream([...videoStream.getVideoTracks(), audioTrack])
+      : videoStream;
+
+    if (beatSyncAudio) {
+      soundEngine.playBeatShutter(0);
+    } else {
+      triggerShakeEffect(1.2);
+    }
+
     const mimeCandidates = [
       'video/mp4;codecs=avc1',
       'video/mp4',
@@ -1286,8 +1586,8 @@ export function App() {
     const supportedType = mimeCandidates.find((type) => MediaRecorder.isTypeSupported(type)) || '';
 
     const recorder = supportedType
-      ? new MediaRecorder(stream, { mimeType: supportedType })
-      : new MediaRecorder(stream);
+      ? new MediaRecorder(combinedStream, { mimeType: supportedType })
+      : new MediaRecorder(combinedStream);
 
     const chunks: BlobPart[] = [];
 
@@ -1296,23 +1596,28 @@ export function App() {
     };
 
     const startTime = performance.now();
+    const hookDelayMs = introHook && isMulti && durationMs >= 2500 ? 850 : 0;
     let stepCount = 0;
 
     const progressTimer = setInterval(() => {
       const elapsed = performance.now() - startTime;
       setRecordProgress(Math.min(100, Math.round((elapsed / durationMs) * 100)));
 
-      if (isMulti) {
-        const expectedStep = Math.floor(elapsed / intervalMs);
+      if (isMulti && elapsed >= hookDelayMs) {
+        const activeElapsed = elapsed - hookDelayMs;
+        const expectedStep = Math.floor(activeElapsed / intervalMs) + 1;
         if (expectedStep > stepCount) {
           stepCount = expectedStep;
-          switchToPhotoIndex(stepCount % totalItems, false);
+          switchToPhotoIndex(stepCount % totalItems, beatSyncAudio, stepCount);
         }
       }
-    }, 40);
+    }, 35);
 
     recorder.onstop = () => {
       clearInterval(progressTimer);
+      soundEngine.stopRecordingAudio();
+      introStartRef.current = null;
+
       const actualMime = recorder.mimeType || supportedType || 'video/mp4';
       const isMp4 = actualMime.includes('mp4');
       const ext = isMp4 ? 'mp4' : 'webm';
@@ -1335,8 +1640,6 @@ export function App() {
       }
     }, durationMs);
   };
-
-  const isSphereMode = lensMode === 'snowdome' || lensMode === 'marble';
 
   return (
     <div
@@ -1446,7 +1749,7 @@ export function App() {
         />
       </header>
 
-      {/* 複数枚選択中のみ表示されるストーリーズ風インジケーター（最大30枚対応） */}
+      {/* 複数枚選択中のみ表示されるストーリーズ風インジケーター */}
       {photoCount > 1 && (
         <div
           style={{
@@ -1463,7 +1766,7 @@ export function App() {
               type="button"
               onClick={() => {
                 setIsPreviewPlaying(false);
-                switchToPhotoIndex(idx, true);
+                switchToPhotoIndex(idx, true, idx);
               }}
               aria-label={`${idx + 1}枚目に切り替え`}
               style={{
@@ -1515,7 +1818,7 @@ export function App() {
             boxShadow: '0 6px 20px rgba(0,0,0,0.5)',
             display: 'block',
             touchAction: 'none',
-            cursor: 'pointer',
+            cursor: 'grab',
           }}
         />
       </div>
@@ -1655,7 +1958,7 @@ export function App() {
           </div>
         )}
 
-        {/* サブドロワー②：動画設定（速さ ＆ 秒数 ＆ テスト再生） */}
+        {/* サブドロワー②：動画＆バズ演出設定 */}
         {openDrawer === 'video' && (
           <div
             style={{
@@ -1670,7 +1973,7 @@ export function App() {
           >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <span style={{ fontSize: '10px', color: '#FF9F1C' }}>
-                🎬 動画の速さ・秒数（最大{MAX_PHOTOS}枚対応）
+                ⚡ 動画・シャッター演出（最大{MAX_PHOTOS}枚）
               </span>
               <button
                 type="button"
@@ -1689,40 +1992,62 @@ export function App() {
               </button>
             </div>
 
-            {/* 1. 切り替えの速さ（0.15秒爆速〜1.2秒） */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-              <span style={{ fontSize: '9px', color: '#aeaeb2' }}>⚡ 写真が切り替わる速さ</span>
-              <SlideOptionGroup
-                items={SLIDE_SPEED_OPTIONS.map((opt) => ({ id: opt.id, label: opt.label }))}
-                value={slideSpeedId}
-                onChange={setSlideSpeedId}
-                columns={4}
-                compact
-              />
+            <SlideOptionGroup
+              items={SLIDE_SPEED_OPTIONS.map((opt) => ({ id: opt.id, label: opt.label }))}
+              value={slideSpeedId}
+              onChange={setSlideSpeedId}
+              columns={4}
+              compact
+            />
+
+            <SlideOptionGroup
+              items={VIDEO_DURATION_OPTIONS.map((opt) => ({ id: opt.id, label: opt.label }))}
+              value={videoDurationId}
+              onChange={setVideoDurationId}
+              columns={5}
+              compact
+            />
+
+            <SlideOptionGroup
+              items={TRANSITION_OPTIONS}
+              value={transitionStyle}
+              onChange={(v) => {
+                setTransitionStyle(v);
+                if (photoItemsRef.current.length > 1) {
+                  switchToPhotoIndex(currentIdxRef.current + 1, true, 0);
+                }
+              }}
+              columns={3}
+              compact
+            />
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '5px', paddingBottom: '2px' }}>
+              <TsumButton
+                variant="dark"
+                selected={introHook}
+                onClick={() => setIntroHook(!introHook)}
+                style={{ padding: '4px 4px', fontSize: '10px', borderRadius: '8px' }}
+              >
+                🔮 冒頭ビー玉登場:{introHook ? 'ON' : 'OFF'}
+              </TsumButton>
+
+              <TsumButton
+                variant="dark"
+                selected={beatSyncAudio}
+                onClick={() => setBeatSyncAudio(!beatSyncAudio)}
+                style={{ padding: '4px 4px', fontSize: '10px', borderRadius: '8px' }}
+              >
+                🎵 音ハメ録画:{beatSyncAudio ? 'ON' : 'OFF'}
+              </TsumButton>
             </div>
 
-            {/* 2. 録画する秒数 */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-              <span style={{ fontSize: '9px', color: '#aeaeb2' }}>
-                ⏱️ 動画の長さ（現在：{computedDurationSec}秒）
-              </span>
-              <SlideOptionGroup
-                items={VIDEO_DURATION_OPTIONS.map((opt) => ({ id: opt.id, label: opt.label }))}
-                value={videoDurationId}
-                onChange={setVideoDurationId}
-                columns={5}
-                compact
-              />
-            </div>
-
-            {/* 3. 複数枚選択時はその場で速さをテスト再生できるボタン */}
             {photoCount > 1 && (
               <TsumButton
                 variant={isPreviewPlaying ? 'orange' : 'dark'}
                 onClick={() => setIsPreviewPlaying(!isPreviewPlaying)}
                 style={{ width: '100%', padding: '5px 4px', fontSize: '10px', borderRadius: '9px' }}
               >
-                {isPreviewPlaying ? '⏸️ プレビュー再生を止める' : `▶️ この速さ（${currentSpeedSec}秒）でプレビュー再生`}
+                {isPreviewPlaying ? '⏸️ プレビュー停止' : `▶️ ${currentSpeedSec}秒テンポでテスト再生`}
               </TsumButton>
             )}
           </div>
@@ -1777,39 +2102,41 @@ export function App() {
                   compact
                 />
 
-                {isSphereMode && (
-                  <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
-                    <TsumButton
-                      variant="dark"
-                      selected={bgStyle === 'dark'}
-                      onClick={() => {
-                        setActivePresetId('custom');
-                        setBgStyle(bgStyle === 'photo' ? 'dark' : 'photo');
-                      }}
-                      style={{ flex: 1, padding: '4px 5px', fontSize: '10px', borderRadius: '8px' }}
-                    >
-                      {bgStyle === 'photo' ? '🌑 ダークモードへ' : '☀️ 写真ボケへ'}
-                    </TsumButton>
-
-                    <TsumButton
-                      variant="orange"
-                      onClick={() => bgInputRef.current?.click()}
-                      style={{ padding: '4px 8px', fontSize: '10px', borderRadius: '8px' }}
-                    >
-                      🏞️ 背景写真
-                    </TsumButton>
-
-                    {hasCustomBg && (
+                <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+                  {(lensMode === 'snowdome' || lensMode === 'marble') && (
+                    <>
                       <TsumButton
                         variant="dark"
-                        onClick={handleResetBg}
-                        style={{ padding: '4px 6px', fontSize: '10px', borderRadius: '8px' }}
+                        selected={bgStyle === 'dark'}
+                        onClick={() => {
+                          setActivePresetId('custom');
+                          setBgStyle(bgStyle === 'photo' ? 'dark' : 'photo');
+                        }}
+                        style={{ flex: 1, padding: '4px 5px', fontSize: '10px', borderRadius: '8px' }}
                       >
-                        戻す
+                        {bgStyle === 'photo' ? '🌑 ダークモードへ' : '☀️ 写真ボケへ'}
                       </TsumButton>
-                    )}
-                  </div>
-                )}
+
+                      <TsumButton
+                        variant="orange"
+                        onClick={() => bgInputRef.current?.click()}
+                        style={{ padding: '4px 8px', fontSize: '10px', borderRadius: '8px' }}
+                      >
+                        🏞️ 背景写真
+                      </TsumButton>
+
+                      {hasCustomBg && (
+                        <TsumButton
+                          variant="dark"
+                          onClick={handleResetBg}
+                          style={{ padding: '4px 6px', fontSize: '10px', borderRadius: '8px' }}
+                        >
+                          戻す
+                        </TsumButton>
+                      )}
+                    </>
+                  )}
+                </div>
 
                 {lensMode === 'marble' && (
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '5px', paddingBottom: '2px' }}>
@@ -1854,16 +2181,38 @@ export function App() {
             )}
 
             {tweakTab === 'effect' && (
-              <SlideOptionGroup
-                items={PARTICLE_OPTIONS}
-                value={particleMode}
-                onChange={(v) => {
-                  setActivePresetId('custom');
-                  setParticleMode(v);
-                }}
-                columns={4}
-                compact
-              />
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                <SlideOptionGroup
+                  items={PARTICLE_OPTIONS}
+                  value={particleMode}
+                  onChange={(v) => {
+                    setActivePresetId('custom');
+                    setParticleMode(v);
+                  }}
+                  columns={4}
+                  compact
+                />
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '5px', paddingBottom: '2px' }}>
+                  <TsumButton
+                    variant="dark"
+                    selected={showDigicamHud}
+                    onClick={() => setShowDigicamHud(!showDigicamHud)}
+                    style={{ padding: '4px 4px', fontSize: '10px', borderRadius: '8px' }}
+                  >
+                    📟 AF枠HUD:{showDigicamHud ? 'ON' : 'OFF'}
+                  </TsumButton>
+
+                  <TsumButton
+                    variant="dark"
+                    selected={showWatermark}
+                    onClick={() => setShowWatermark(!showWatermark)}
+                    style={{ padding: '4px 4px', fontSize: '10px', borderRadius: '8px' }}
+                  >
+                    💎 ロゴ透かし:{showWatermark ? 'ON' : 'OFF'}
+                  </TsumButton>
+                </div>
+              </div>
             )}
 
             {tweakTab === 'filter' && (
@@ -1880,19 +2229,12 @@ export function App() {
                 />
 
                 {filterMode !== 'clear' && (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <span style={{ fontSize: '10px', color: '#aeaeb2', whiteSpace: 'nowrap' }}>
-                      光の加減: {lightIntensity}%
-                    </span>
-                    <input
-                      type="range"
-                      min={15}
-                      max={100}
-                      value={lightIntensity}
-                      onChange={(e) => setLightIntensity(Number(e.target.value))}
-                      style={{ flex: 1, minWidth: 0, accentColor: '#FF9F1C', cursor: 'pointer', height: '14px' }}
-                    />
-                  </div>
+                  <ThickTouchBar
+                    label="✨ 光の加減"
+                    valueText={`${lightIntensity}%`}
+                    ratio={(lightIntensity - 15) / 85}
+                    onChangeRatio={(r) => setLightIntensity(Math.round(15 + r * 85))}
+                  />
                 )}
               </div>
             )}
@@ -1907,90 +2249,78 @@ export function App() {
           />
         )}
 
-        {/* 高さ固定のスライダーバー */}
+        {/* 横幅いっぱいの太いタッチゲージバー */}
         <div
           style={{
-            backgroundColor: '#18181b',
-            borderRadius: '9px',
-            padding: '4px 7px',
-            border: '1px solid #2e2e33',
-            display: 'grid',
-            gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)',
-            gap: '6px',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '5px',
+            width: '100%',
+            minWidth: 0,
           }}
         >
+          <TsumButton
+            variant="dark"
+            selected={barMode === 'secondary'}
+            onClick={() => setBarMode(barMode === 'primary' ? 'secondary' : 'primary')}
+            style={{ padding: '5px 8px', fontSize: '10px', borderRadius: '8px', whiteSpace: 'nowrap', flexShrink: 0 }}
+          >
+            {lensMode === 'planet'
+              ? barMode === 'primary'
+                ? '🌍 広さ ⇄'
+                : '↻ 回転 ⇄'
+              : barMode === 'primary'
+                ? '🔍 ピント ⇄'
+                : '↕ 中身 ⇄'}
+          </TsumButton>
+
           {lensMode === 'planet' ? (
-            <>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '4px', minWidth: 0 }}>
-                <span style={{ fontSize: '10px', color: '#aeaeb2', whiteSpace: 'nowrap' }}>
-                  🌍 広さ:{Math.round(planetZoom * 100)}%
-                </span>
-                <input
-                  type="range"
-                  min={70}
-                  max={145}
-                  value={Math.round(planetZoom * 100)}
-                  onChange={(e) => setPlanetZoom(Number(e.target.value) / 100)}
-                  style={{ flex: 1, minWidth: 0, accentColor: '#FF9F1C', cursor: 'pointer', height: '14px' }}
-                />
-              </div>
-
-              <div style={{ display: 'flex', alignItems: 'center', gap: '4px', minWidth: 0 }}>
-                <span style={{ fontSize: '10px', color: '#aeaeb2', whiteSpace: 'nowrap' }}>
-                  ↻ 回転
-                </span>
-                <input
-                  type="range"
-                  min={-180}
-                  max={180}
-                  value={planetAngle}
-                  onChange={(e) => setPlanetAngle(Number(e.target.value))}
-                  style={{ flex: 1, minWidth: 0, accentColor: '#FF9F1C', cursor: 'pointer', height: '14px' }}
-                />
-              </div>
-            </>
+            barMode === 'primary' ? (
+              <ThickTouchBar
+                label="地球の広さ"
+                valueText={`${Math.round(planetZoom * 100)}%`}
+                ratio={(planetZoom - 0.7) / 0.75}
+                onChangeRatio={(r) => setPlanetZoom(Math.round((0.7 + r * 0.75) * 100) / 100)}
+              />
+            ) : (
+              <ThickTouchBar
+                label="回転角度"
+                valueText={`${planetAngle}°`}
+                ratio={(planetAngle + 180) / 360}
+                onChangeRatio={(r) => setPlanetAngle(Math.round(-180 + r * 360))}
+              />
+            )
+          ) : barMode === 'primary' ? (
+            <ThickTouchBar
+              label={lensMode === 'inside' ? 'ドーム発光' : '背景ピント（ボケ）'}
+              valueText={
+                lensMode === 'inside'
+                  ? `${lightIntensity}%`
+                  : bgStyle === 'dark'
+                    ? 'ダーク'
+                    : `${bgBlur}px`
+              }
+              ratio={lensMode === 'inside' ? (lightIntensity - 15) / 85 : bgBlur / 36}
+              onChangeRatio={(r) => {
+                if (lensMode === 'inside') {
+                  setLightIntensity(Math.round(15 + r * 85));
+                } else {
+                  setBgStyle('photo');
+                  setBgBlur(Math.round(r * 36));
+                }
+              }}
+            />
           ) : (
-            <>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '4px', minWidth: 0 }}>
-                <span style={{ fontSize: '10px', color: '#aeaeb2', whiteSpace: 'nowrap' }}>
-                  {lensMode === 'inside' ? '🌌 発光' : `ピント:${bgStyle === 'dark' ? '暗' : bgBlur}`}
-                </span>
-                <input
-                  type="range"
-                  min={0}
-                  max={36}
-                  value={lensMode === 'inside' ? Math.round((lightIntensity / 100) * 36) : bgBlur}
-                  onChange={(e) => {
-                    const val = Number(e.target.value);
-                    if (lensMode === 'inside') {
-                      setLightIntensity(Math.max(15, Math.round((val / 36) * 100)));
-                    } else {
-                      setBgStyle('photo');
-                      setBgBlur(val);
-                    }
-                  }}
-                  style={{ flex: 1, minWidth: 0, accentColor: '#FF9F1C', cursor: 'pointer', height: '14px' }}
-                />
-              </div>
-
-              <div style={{ display: 'flex', alignItems: 'center', gap: '4px', minWidth: 0 }}>
-                <span style={{ fontSize: '10px', color: '#aeaeb2', whiteSpace: 'nowrap' }}>
-                  ↕ 中身
-                </span>
-                <input
-                  type="range"
-                  min={-25}
-                  max={35}
-                  value={Math.round(lensOffsetY * 100)}
-                  onChange={(e) => setLensOffsetY(Number(e.target.value) / 100)}
-                  style={{ flex: 1, minWidth: 0, accentColor: '#FF9F1C', cursor: 'pointer', height: '14px' }}
-                />
-              </div>
-            </>
+            <ThickTouchBar
+              label="レンズ内の上下位置"
+              valueText={`${Math.round(lensOffsetY * 100)}%`}
+              ratio={(lensOffsetY + 0.35) / 0.77}
+              onChangeRatio={(r) => setLensOffsetY(Math.round((-0.35 + r * 0.77) * 100) / 100)}
+            />
           )}
         </div>
 
-        {/* サブ機能バー（4等分で横幅ぴったり収まり） */}
+        {/* サブ機能バー */}
         <div
           style={{
             display: 'grid',
@@ -2023,7 +2353,7 @@ export function App() {
             onClick={() => toggleDrawer('video')}
             style={{ padding: '5px 2px', borderRadius: '10px', fontSize: '10px' }}
           >
-            ⚡ 速さ・秒{openDrawer === 'video' ? '▼' : ''}
+            ⚡ 速さ・演出{openDrawer === 'video' ? '▼' : ''}
           </TsumButton>
 
           <TsumButton
@@ -2062,7 +2392,7 @@ export function App() {
             {isRecording
               ? `🔴 録画中 ${recordProgress}%`
               : photoCount > 1
-                ? `🎬 ${computedDurationSec}秒録画(${currentSpeedSec}s切替)`
+                ? `🎬 ${computedDurationSec}秒録画(${currentSpeedSec}s)`
                 : `🎬 ${computedDurationSec}秒録画`}
           </TsumButton>
         </div>
@@ -2151,7 +2481,7 @@ export function App() {
             }}
           >
             <p style={{ margin: 0, fontSize: '13px', color: '#FFFCE6' }}>
-              動画が完成しました！
+              音ハメ動画が完成しました！
               <br />
               <span style={{ fontSize: '11px', color: '#aeaeb2' }}>
                 下のボタンを押して「ビデオを保存」を選ぶと写真フォルダに入ります
@@ -2163,7 +2493,6 @@ export function App() {
               controls
               autoPlay
               loop
-              muted
               playsInline
               style={{
                 width: '100%',

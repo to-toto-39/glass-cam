@@ -29,9 +29,9 @@ export type StylePreset = {
   handHold: boolean;
   ledColor: LedColorMode;
   lightIntensity: number;
+  showDigicamHud?: boolean;
 };
 
-// 動画の切り替え速度（秒）
 export type SlideSpeedId = '0.15' | '0.3' | '0.6' | '1.2';
 
 export const SLIDE_SPEED_OPTIONS: { id: SlideSpeedId; label: string; sec: number }[] = [
@@ -41,7 +41,6 @@ export const SLIDE_SPEED_OPTIONS: { id: SlideSpeedId; label: string; sec: number
   { id: '1.2', label: '🌙1.2秒', sec: 1.2 },
 ];
 
-// 動画の録画秒数（'auto' は選んだ枚数×速度で1周分）
 export type VideoDurationId = '3' | '5' | '10' | '15' | 'auto';
 
 export const VIDEO_DURATION_OPTIONS: { id: VideoDurationId; label: string }[] = [
@@ -50,6 +49,14 @@ export const VIDEO_DURATION_OPTIONS: { id: VideoDurationId; label: string }[] = 
   { id: '10', label: '10秒' },
   { id: '15', label: '15秒' },
   { id: 'auto', label: '1周分' },
+];
+
+export type TransitionStyleId = 'shutter' | 'flash' | 'flip';
+
+export const TRANSITION_OPTIONS: { id: TransitionStyleId; label: string }[] = [
+  { id: 'shutter', label: '📸 シャッター幕' },
+  { id: 'flash', label: '⚡ フラッシュ' },
+  { id: 'flip', label: '🔄 2枚変化' },
 ];
 
 export const STYLE_PRESETS: StylePreset[] = [
@@ -67,6 +74,7 @@ export const STYLE_PRESETS: StylePreset[] = [
     handHold: false,
     ledColor: 'cream',
     lightIntensity: 60,
+    showDigicamHud: false,
   },
   {
     id: 'heisei_retro',
@@ -82,6 +90,7 @@ export const STYLE_PRESETS: StylePreset[] = [
     handHold: false,
     ledColor: 'orange',
     lightIntensity: 70,
+    showDigicamHud: true, // 平成デジカメAF枠付き
   },
   {
     id: 'sunset_hand',
@@ -97,6 +106,7 @@ export const STYLE_PRESETS: StylePreset[] = [
     handHold: true,
     ledColor: 'cream',
     lightIntensity: 68,
+    showDigicamHud: false,
   },
   {
     id: 'memory_dome',
@@ -112,6 +122,7 @@ export const STYLE_PRESETS: StylePreset[] = [
     handHold: false,
     ledColor: 'orange',
     lightIntensity: 55,
+    showDigicamHud: false,
   },
   {
     id: 'snow_night',
@@ -127,6 +138,7 @@ export const STYLE_PRESETS: StylePreset[] = [
     handHold: false,
     ledColor: 'green',
     lightIntensity: 60,
+    showDigicamHud: false,
   },
   {
     id: 'tiny_planet',
@@ -142,6 +154,7 @@ export const STYLE_PRESETS: StylePreset[] = [
     handHold: false,
     ledColor: 'cream',
     lightIntensity: 55,
+    showDigicamHud: false,
   },
 ];
 
