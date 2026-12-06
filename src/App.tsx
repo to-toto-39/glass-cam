@@ -81,7 +81,8 @@ type PhotoItem = {
 };
 
 const MAX_PHOTOS = 30;
-const INTRO_DURATION_MS = 1600; // 冒頭1枚目のピント送りをじっくり見せる長さ（1.6秒）
+const INTRO_DURATION_MS = 1600;
+const WELCOME_SEEN_KEY = 'glass-cam-welcome-seen-v1';
 
 const TWEAK_TABS: { id: TweakSubTab; label: string }[] = [
   { id: 'main', label: 'メイン' },
@@ -140,7 +141,7 @@ function loadInitialSettings(): SavedSettings {
     videoDurationId: '5',
     transitionStyle: 'af_bounce',
     introHook: true,
-    beatSyncAudio: false, // 初期設定は音ハメ録画OFF
+    beatSyncAudio: false,
     showWatermark: true,
   };
 
@@ -288,6 +289,27 @@ function ThickTouchBar({
 
 export function App() {
   const initial = useRef<SavedSettings>(loadInitialSettings()).current;
+
+  // 初回訪問時は「説明＆はじめる」ページを表示
+  const [showWelcome, setShowWelcome] = useState<boolean>(() => {
+    try {
+      return !localStorage.getItem(WELCOME_SEEN_KEY);
+    } catch {
+      return true;
+    }
+  });
+
+  const handleStartApp = () => {
+    triggerHaptic(true);
+    try {
+      localStorage.setItem(WELCOME_SEEN_KEY, '1');
+    } catch {
+      // ignore
+    }
+    setShowWelcome(false);
+    // 開始直後にピント送り演出を1回見せる
+    introStartRef.current = performance.now();
+  };
 
   const [activePresetId, setActivePresetId] = useState<string>(initial.activePresetId);
   const [lensMode, setLensMode] = useState<LensMode>(initial.lensMode);
@@ -733,7 +755,6 @@ export function App() {
 
   const previewTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  // テスト再生（冒頭の1.6秒ピント送りからスタートし、選択したテンポで連続切替を確認）
   useEffect(() => {
     if (!isPreviewPlaying || photoCount <= 1 || isRecording) return;
     const intervalMs = Math.max(130, Math.round(currentSpeedSec * 1000));
@@ -1025,7 +1046,6 @@ export function App() {
     }
   }, [attachMotionListeners]);
 
-  // 複数枚選択時は「1枚目のモデル形式（スタイル）」を全枚数に統一適用し、編集なしでも綺麗に揃うようにする
   const handleMainFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const fileList = e.target.files;
     if (!fileList || fileList.length === 0) return;
@@ -1061,7 +1081,6 @@ export function App() {
     );
 
     if (validLoaded.length > 0) {
-      // 1枚目の昼・夜を判定して基準のモデル形式（クリア玉 or 思い出ドーム）を決定
       const firstIsNight = detectImageIsNight(validLoaded[0].img);
       const basePresetSettings = createAutoSettingsForPhoto(
         firstIsNight,
@@ -1069,7 +1088,6 @@ export function App() {
         plateText
       );
 
-      // 全写真をその統一モデル形式でセットアップ（各写真の日付だけは個別に保持）
       const unifiedItems = validLoaded.map(({ img, dateStr }) => {
         const itemSettings: PhotoSettings = {
           ...basePresetSettings,
@@ -1114,10 +1132,6 @@ export function App() {
     );
   };
 
-  // ==========================================
-  // メインCanvasアニメーション
-  // ・冒頭1.6秒：奥の景色から手前のビー玉へじっくりピントが移るラックフォーカス演出
-  // ==========================================
   useEffect(() => {
     let animId: number;
     const W = 600;
@@ -1506,7 +1520,6 @@ export function App() {
       const tx = smoothTiltRef.current.x;
       const ty = smoothTiltRef.current.y;
 
-      // 冒頭1.6秒のピント送り：前半1.15秒でゆっくりピントが移り、後半0.45秒はピントが合った状態で余韻を見せる
       let introProgress = 1;
       if (introStartRef.current !== null) {
         const elapsedIntro = performance.now() - introStartRef.current;
@@ -1634,7 +1647,6 @@ export function App() {
       syncStatesFromSettings(photoItemsRef.current[0].settings);
     }
 
-    // 冒頭1.6秒のピント送り演出を起動
     if (introHook) {
       introStartRef.current = performance.now();
     } else {
@@ -1672,7 +1684,6 @@ export function App() {
     };
 
     const startTime = performance.now();
-    // 1枚目のピント送り演出を1.6秒間じっくり見せたあと、2枚目以降の切り替えを始める
     const hookDelayMs = introHook && isMulti && durationMs >= 2600 ? INTRO_DURATION_MS : 0;
     let stepCount = 0;
 
@@ -1738,7 +1749,7 @@ export function App() {
         gap: '5px',
       }}
     >
-      {/* 1. 極薄ヘッダー */}
+      {/* 1. 極薄ヘッダー（？ボタンでいつでも説明画面を再表示可能） */}
       <header
         style={{
           width: '100%',
@@ -1764,6 +1775,14 @@ export function App() {
           >
             GLASS CAM
           </span>
+
+          <TsumButton
+            variant="dark"
+            onClick={() => setShowWelcome(true)}
+            style={{ padding: '4px 6px', fontSize: '10px', borderRadius: '10px' }}
+          >
+            ？
+          </TsumButton>
 
           <TsumButton
             variant={sensorActive ? 'dark' : 'orange'}
@@ -2480,6 +2499,140 @@ export function App() {
           </TsumButton>
         </div>
       </div>
+
+      {/* アプリ説明 ＆「はじめる」スタートページ（インスタ経由の初見ユーザー向けガイド） */}
+      {showWelcome && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(12, 13, 18, 0.94)',
+            backdropFilter: 'blur(8px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+            zIndex: 60,
+          }}
+        >
+          <div
+            style={{
+              width: '100%',
+              maxWidth: '360px',
+              backgroundColor: '#1f2024',
+              borderRadius: '20px',
+              border: '1.5px solid #48484f',
+              boxShadow: '0 14px 36px rgba(0, 0, 0, 0.65)',
+              padding: '20px 18px 18px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '14px',
+              color: '#f5f5f7',
+            }}
+          >
+            {/* タイトル＆アイコンバッジ */}
+            <div style={{ textAlign: 'center' }}>
+              <div
+                style={{
+                  width: '54px',
+                  height: '54px',
+                  margin: '0 auto 8px',
+                  borderRadius: '50%',
+                  background: 'radial-gradient(circle at 32% 30%, #ffffff 0%, #93c5fd 35%, #1d4ed8 85%, #0f172a 100%)',
+                  boxShadow: '0 0 18px rgba(147, 197, 253, 0.45), inset 0 -4px 8px rgba(0,0,0,0.5)',
+                  border: '1.5px solid rgba(255,255,255,0.5)',
+                }}
+              />
+              <h1
+                style={{
+                  margin: '0 0 4px',
+                  fontFamily: '"Orbitron", sans-serif',
+                  fontSize: '20px',
+                  fontWeight: 800,
+                  letterSpacing: '0.05em',
+                  color: '#FFFCE6',
+                  textShadow: '0 0 10px rgba(255, 240, 160, 0.55)',
+                }}
+              >
+                GLASS CAM
+              </h1>
+              <p style={{ margin: 0, fontSize: '12px', color: '#FF9F1C' }}>
+                写真をビー玉・スノードームに閉じ込めるWebカメラ
+              </p>
+            </div>
+
+            {/* 3ステップの使い方ガイド */}
+            <div
+              style={{
+                backgroundColor: '#141518',
+                borderRadius: '14px',
+                padding: '12px',
+                border: '1px solid #2e3038',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '10px',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px' }}>
+                <span style={{ fontSize: '16px', lineHeight: 1.2 }}>📸</span>
+                <div>
+                  <div style={{ fontSize: '12px', fontWeight: 'bold', color: '#FFFCE6' }}>
+                    1. 写真を選ぶ・撮る（最大30枚OK）
+                  </div>
+                  <div style={{ fontSize: '11px', color: '#aeaeb2', lineHeight: 1.4 }}>
+                    昼や夜の明るさを自動判定して、ぴったりのガラス玉・ドームに変換します。
+                  </div>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px' }}>
+                <span style={{ fontSize: '16px', lineHeight: 1.2 }}>🫧</span>
+                <div>
+                  <div style={{ fontSize: '12px', fontWeight: 'bold', color: '#FFFCE6' }}>
+                    2. 指で動かして・スマホを振って遊ぶ
+                  </div>
+                  <div style={{ fontSize: '11px', color: '#aeaeb2', lineHeight: 1.4 }}>
+                    玉の中を指でなぞって位置調整、スマホを傾けると光の反射や雪・ラメが舞います。
+                  </div>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px' }}>
+                <span style={{ fontSize: '16px', lineHeight: 1.2 }}>🎬</span>
+                <div>
+                  <div style={{ fontSize: '12px', fontWeight: 'bold', color: '#FFFCE6' }}>
+                    3. 写真やリール用ショート動画で保存
+                  </div>
+                  <div style={{ fontSize: '11px', color: '#aeaeb2', lineHeight: 1.4 }}>
+                    複数枚選ぶとピント送り＆高速切替のショート動画もワンタップで作れます。
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div style={{ fontSize: '10px', color: '#8e8e93', textAlign: 'center', lineHeight: 1.4 }}>
+              ※ アプリのインストールや登録は不要です。選択した写真は端末内だけで処理されます。
+            </div>
+
+            {/* はじめるボタン */}
+            <div style={{ paddingBottom: '4px' }}>
+              <TsumButton
+                variant="orange"
+                onClick={handleStartApp}
+                style={{
+                  width: '100%',
+                  padding: '12px 10px',
+                  borderRadius: '16px',
+                  fontSize: '15px',
+                  letterSpacing: '0.06em',
+                }}
+              >
+                ✨ はじめる
+              </TsumButton>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* 写真保存完了モーダル */}
       {savedPreviewUrl && (
